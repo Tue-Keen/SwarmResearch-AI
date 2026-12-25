@@ -217,7 +217,27 @@ def test_every_provider_returns_the_same_shape(name, make_http, make_settings):
 
 
 def test_no_provider_without_a_key(make_http, make_settings):
-    assert build_search_provider(make_settings(search_api_key=""), make_http()) is None
+    assert build_search_provider(make_settings(search_provider="brave", search_api_key=""), make_http()) is None
+
+
+@pytest.mark.parametrize("key", ["", "tvly-your-key-here"])
+def test_tavily_without_a_key(make_http, make_settings, key):
+    seen = []
+
+    def transport(request):
+        seen.append(request)
+        return httpx.Response(200, json=WEB_SHAPES["tavily"])
+
+    settings = make_settings(search_api_key=key)
+    assert build_search_provider(settings, make_http(transport)).search("query", 5)
+    assert seen[0].headers["X-Tavily-Access-Mode"] == "keyless" and "Authorization" not in seen[0].headers
+    assert any("without a key" in notice for notice in settings.notices())
+
+
+def test_a_used_up_free_limit_is_reported(make_http, make_settings):
+    http = make_http(lambda r: httpx.Response(200, json={"message": "You have reached the keyless limit."}))
+    with pytest.raises(FetchError, match="free limit"):
+        build_search_provider(make_settings(search_api_key=""), http).search("query", 5)
 
 
 def test_openalex(make_http, make_settings):
@@ -540,12 +560,6 @@ def test_a_title_covering_the_whole_topic_beats_one_covering_most_of_it(make_htt
     collector = Collector(SourceRegistry(1), None, academic, WebpageExtractor(http), topic, [], topic=topic)
     [paper] = collector.collect([Subtask(agent="academic", question="q")], 1, 3)
     assert paper.title.startswith("Quantization")
-
-
-def test_the_example_key_is_not_used(make_settings):
-    settings = make_settings(search_api_key="tvly-your-key-here")
-    assert not settings.web_search_ready
-    assert any("example text" in notice for notice in settings.notices())
 
 
 def test_a_refused_search_key_is_explained(make_http, make_settings):

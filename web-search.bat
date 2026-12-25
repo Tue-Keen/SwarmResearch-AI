@@ -1,12 +1,12 @@
 @echo off
-rem Turns on web search: asks for a Tavily key and saves it in the settings file on this computer.
+rem Saves your own Tavily key, for more web searches than the free access without a key allows. It is kept in the settings file on this computer.
 setlocal
 cd /d "%~dp0"
 if not exist .env (
     echo Run start.bat once first, so that there is a settings file.
     goto :end
 )
-echo Web search uses Tavily. To get a key:
+echo Web search already works without a key for light use. A free key allows more. To get one:
 echo   1. Sign up at https://app.tavily.com
 echo   2. Copy the API key it shows you. It starts with tvly-
 echo.

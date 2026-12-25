@@ -109,12 +109,21 @@ class Settings(BaseSettings):
         return "your-key" in self.search_api_key.get_secret_value().lower().replace(" ", "-")
 
     @property
+    def search_key(self) -> str:
+        return "" if self.search_key_is_example else self.search_api_key.get_secret_value().strip()
+
+    @property
+    def search_without_key(self) -> bool:
+        """Tavily allows light use with no key or account."""
+        return self.search_provider == "tavily" and not self.search_key
+
+    @property
     def web_search_ready(self) -> bool:
         if self.search_provider == "none":
             return False
         if self.search_provider == "searxng":
             return bool(self.searxng_url)
-        return bool(self.search_api_key.get_secret_value()) and not self.search_key_is_example
+        return self.search_without_key or bool(self.search_key)
 
     def problems(self) -> list[str]:
         """Configuration errors that stop research from starting."""
@@ -132,8 +141,8 @@ class Settings(BaseSettings):
     def notices(self) -> list[str]:
         """Limitations worth showing that do not stop research."""
         found = []
-        if self.search_key_is_example and not self.web_search_ready:
-            found.append("SEARCH_API_KEY holds the example text, not a real key, so web search is off.")
+        if self.search_without_key:
+            found.append("Web search uses Tavily's free access without a key, which allows only light use.")
         elif not self.web_search_ready:
             found.append("Web search is not configured; only academic databases will be searched.")
         if "openalex" in self.academic_provider_list and not self.openalex_api_key.get_secret_value():

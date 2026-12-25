@@ -110,6 +110,8 @@ set to use that much, and lower `SOURCE_EXCERPT_CHARS` and the number of sources
 
 ### Search without a paid key
 
+- `SEARCH_PROVIDER=tavily` with no key uses Tavily's [keyless access](https://docs.tavily.com/documentation/keyless), which is
+  free and meant for light use. A free key allows more.
 - Set `SEARCH_PROVIDER=none` to search only the academic databases.
 - Or run your own [SearXNG](https://docs.searxng.org/) with its JSON format enabled, and set
   `SEARCH_PROVIDER=searxng` and `SEARXNG_URL`.
@@ -124,7 +126,8 @@ uvicorn api.main:app             # API at http://localhost:8000, docs at /docs
 ```
 
 On Windows you can double-click `start.bat` instead: it sets up the settings file, installs everything the first time, then opens
-the dashboard. To add web search, double-click `web-search.bat` and paste a [Tavily](https://tavily.com) key.
+the dashboard. Web search works without a key for light use; to use your own
+[Tavily](https://tavily.com) key, double-click `web-search.bat` and paste it.
 
 Use **Test the model** in the sidebar before the first run.
 

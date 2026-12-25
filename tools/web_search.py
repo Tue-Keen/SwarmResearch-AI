@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from pydantic import BaseModel
 
 from config.settings import Settings
-from tools.http_client import HttpClient
+from tools.http_client import FetchError, HttpClient
 
 
 class SearchHit(BaseModel):
@@ -26,7 +26,7 @@ class SearchProvider(ABC):
 
     def __init__(self, http: HttpClient, settings: Settings):
         self.http = http
-        self.key = settings.search_api_key.get_secret_value()
+        self.key = settings.search_key
         self.settings = settings
 
     @abstractmethod
@@ -53,7 +53,8 @@ class TavilySearch(SearchProvider):
         data = self.http.request_json(
             "POST",
             "https://api.tavily.com/search",
-            headers={"Authorization": f"Bearer {self.key}"},
+            # Without a key: https://docs.tavily.com/documentation/keyless
+            headers={"Authorization": f"Bearer {self.key}"} if self.key else {"X-Tavily-Access-Mode": "keyless"},
             json={
                 "query": query[:400],
                 "max_results": min(limit, 20),
@@ -61,7 +62,9 @@ class TavilySearch(SearchProvider):
                 "include_published_date": True,
             },
         )
-        return _hits(data.get("results") or [], "url", "content", "published_date")
+        if "results" not in data:  # Tavily explains a used-up allowance in words instead of an error code.
+            raise FetchError("Tavily sent no results, probably because its free limit was reached")
+        return _hits(data["results"] or [], "url", "content", "published_date")
 
 
 class BraveSearch(SearchProvider):

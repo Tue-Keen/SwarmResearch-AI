@@ -127,7 +127,7 @@ class Collector:
 
     def _load(self, item: SearchHit | Source) -> Source | None:
         if isinstance(item, Source):
-            return item if item.content or item.title else None
+            return self._with_full_text(item)
         if self.registry.is_known(item.url):
             return None
         source_type, primary = classify(item.url)
@@ -158,6 +158,24 @@ class Collector:
         source.content_status = ContentStatus.FULL_TEXT
         source.injection_flags = page.injection_flags
         return source
+
+    def _with_full_text(self, paper: Source) -> Source:
+        """Read a paper's open-access copy if there is one; otherwise keep the abstract."""
+        if not paper.full_text_url or self.registry.is_known(paper.url):
+            return paper
+        try:
+            page = self.extractor.extract(paper.full_text_url)
+        except FetchError as error:
+            log.info("No full text for %s: %s", paper.url, error)
+            paper.retrieval_error = f"full text not read: {error}"
+            return paper
+        # A landing page is not the paper: accept only something much longer than the abstract.
+        if len(page.text) < max(3000, 3 * len(paper.content)):
+            return paper
+        paper.content = f"{paper.content}\n{page.text}".strip()
+        paper.content_status = ContentStatus.FULL_TEXT
+        paper.injection_flags = page.injection_flags
+        return paper
 
 
 def relevant_excerpt(text: str, question: str, limit: int) -> str:

@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     http_timeout_seconds: float = Field(20, gt=0)
     http_retry_attempts: int = Field(3, ge=0, le=8)
     http_max_bytes: int = Field(3_000_000, ge=10_000)
+    pdf_max_bytes: int = Field(20_000_000, ge=10_000)
+    pdf_max_pages: int = Field(60, ge=1, le=500)
     respect_robots_txt: bool = True
 
     # --- API and logging ---

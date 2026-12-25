@@ -28,6 +28,7 @@ from swarms.utils.litellm_wrapper import LiteLLM
 from agents.base import AgentReplyError, AgentSpec, parse_reply
 from config.logging import redact
 from config.settings import Settings
+from orchestration.model_errors import advice
 from orchestration.state_manager import RunGuard, RunStopped, StateManager
 
 # LiteLLM's response classes trip a harmless Pydantic warning on every call.
@@ -185,7 +186,7 @@ class AgentManager:
             try:
                 if spec.name not in replies:
                     detail = str(replies.get(f"{spec.name} (failed)", "no reply"))
-                    raise AgentReplyError(redact(detail, self.settings.secret_values())[:300])
+                    raise AgentReplyError(self._explain(detail))
                 outputs[spec.key] = self.read(spec, replies[spec.name], task)
             except RunStopped:
                 raise
@@ -240,4 +241,9 @@ class AgentManager:
         if isinstance(error, (RunStopped, AgentReplyError)):
             return error
         name = who if isinstance(who, str) else who.name.replace("-", " ")
-        return AgentReplyError(f"{name}: {redact(str(error), self.settings.secret_values())[:400]}")
+        return AgentReplyError(f"{name}: {self._explain(str(error))}")
+
+    def _explain(self, detail: str) -> str:
+        hint = advice(detail, self.settings)
+        cleaned = redact(detail, self.settings.secret_values())[:300]
+        return f"{hint} Details: {cleaned}" if hint else cleaned

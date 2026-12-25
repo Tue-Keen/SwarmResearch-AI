@@ -37,6 +37,7 @@ class HttpClient:
         timeout: float = 20,
         retries: int = 3,
         max_bytes: int = 3_000_000,
+        pdf_max_bytes: int = 20_000_000,
         contact_email: str = "",
         transport: httpx.BaseTransport | None = None,
         resolver: Resolver = resolve_host,
@@ -48,6 +49,7 @@ class HttpClient:
         )
         self._retries = retries
         self._max_bytes = max_bytes
+        self._pdf_max_bytes = pdf_max_bytes
         self._resolver = resolver
         self._sleep = sleep
 
@@ -79,12 +81,14 @@ class HttpClient:
 
     def _read_limited(self, url: str) -> httpx.Response:
         with self._client.stream("GET", url) as response:
+            is_pdf = "pdf" in response.headers.get("content-type", "").lower()
+            limit = self._pdf_max_bytes if is_pdf else self._max_bytes
             body = bytearray()
             if not response.is_redirect and response.status_code not in RETRY_STATUS:
                 for chunk in response.iter_bytes():
                     body += chunk
-                    if len(body) > self._max_bytes:
-                        raise FetchError(f"Page is larger than {self._max_bytes} bytes")
+                    if len(body) > limit:
+                        raise FetchError(f"Page is larger than {limit} bytes")
             headers = {
                 k: v for k, v in response.headers.items() if k.lower() in ("content-type", "location", "retry-after")
             }

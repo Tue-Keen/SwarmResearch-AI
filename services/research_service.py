@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 from pydantic import BaseModel
 
+from agents.base import AgentReplyError, AgentSpec
 from agents.researcher import same_claim
 from config.logging import configure_logging, redact
 from config.settings import Settings, get_settings
@@ -40,6 +42,28 @@ class ReportNotReady(LookupError):
     """The run has no such report version."""
 
 
+class ModelCheckReply(BaseModel):
+    """What the model is asked to return, to prove that structured answers work."""
+
+    capital: str
+    population_is_known: bool
+
+
+class ModelCheck(BaseModel):
+    ok: bool
+    message: str
+    seconds: float
+
+
+MODEL_CHECK = AgentSpec(
+    key="check",
+    name="Connection-Check",
+    description="You answer one test question.",
+    instructions="Give the capital of France, and true for population_is_known.",
+    output=ModelCheckReply,
+)
+
+
 class ClaimChange(BaseModel):
     text: str
     left_status: VerificationStatus
@@ -63,7 +87,7 @@ def default_collector_factory(settings: Settings, http: HttpClient) -> Collector
             registry=registry,
             web=build_search_provider(settings, http),
             academic=AcademicSearch.from_settings(settings, http),
-            extractor=WebpageExtractor(http, settings.respect_robots_txt),
+            extractor=WebpageExtractor(http, settings.respect_robots_txt, settings.pdf_max_pages),
             question=f"{request.topic} {request.question}",
             preferred=request.preferred_source_types,
             on_source=state.sources,
@@ -89,6 +113,7 @@ class ResearchService:
             timeout=settings.http_timeout_seconds,
             retries=settings.http_retry_attempts,
             max_bytes=settings.http_max_bytes,
+            pdf_max_bytes=settings.pdf_max_bytes,
             contact_email=settings.contact_email,
         )
         self.collector_factory = collector_factory or default_collector_factory(settings, self.http)
@@ -109,6 +134,31 @@ class ResearchService:
         run_id = self._create(request)
         self._execute(run_id, request)
         return run_id
+
+    def check_model(self) -> ModelCheck:
+        """Ask the configured model one tiny question, through the same path research uses."""
+        if problems := self.settings.problems():
+            return ModelCheck(ok=False, message=" ".join(problems), seconds=0)
+        state = StateManager()
+        guard = RunGuard(self.settings, state)
+        manager = AgentManager(self.settings, guard, state, llm_factory=self.llm_factory)
+        started = time.monotonic()
+        try:
+            manager.run_one(MODEL_CHECK, "What is the capital of France?")
+        except (AgentReplyError, RunStopped) as error:
+            return ModelCheck(ok=False, message=str(error), seconds=round(time.monotonic() - started, 1))
+        seconds = round(time.monotonic() - started, 1)
+        speed = (
+            f", about {guard.output_tokens / seconds:.0f} tokens a second"
+            if guard.output_tokens and seconds >= 0.5
+            else ""
+        )
+        note = " It needed a second try to answer in the right format." if guard.calls > 1 else ""
+        return ModelCheck(
+            ok=True,
+            message=f"{self.settings.openai_model} answered in the right format in {seconds:g} s{speed}.{note}",
+            seconds=seconds,
+        )
 
     def _create(self, request: ResearchRequest) -> str:
         if problems := self.settings.problems():

@@ -12,6 +12,7 @@ import pytest
 from agents.base import AgentReplyError
 from agents.coordinator import REVIEWER
 from orchestration.agent_manager import AgentManager
+from orchestration.model_errors import advice
 from orchestration.state_manager import RunGuard, StateManager
 
 KEY = "local-test-key-123456"
@@ -102,3 +103,25 @@ def test_provider_errors_are_readable_and_hide_the_key(server, make_manager):
     with pytest.raises(AgentReplyError) as error:
         make_manager().run_one(REVIEWER, "Check this")
     assert "Lead Research Coordinator" in str(error.value) and KEY not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Connection error.", "Check that the server is running"),
+        ("The number of tokens to keep from the initial prompt is greater than the context length", "SOURCE_EXCERPT"),
+        ("Request timed out.", "LLM_TIMEOUT_SECONDS"),
+        ("Error 401: Incorrect API key provided", "OPENAI_API_KEY"),
+        ("No models loaded. Please load a model", "OPENAI_MODEL"),
+        ("'response_format.type' must be 'json_schema' or 'text'", "LLM_RESPONSE_FORMAT"),
+        ("Something unheard of", ""),
+    ],
+)
+def test_errors_come_with_advice(make_settings, message, expected):
+    hint = advice(message, make_settings())
+    assert expected in hint and bool(hint) == bool(expected)
+
+
+def test_a_stopped_server_is_explained(make_manager):
+    with pytest.raises(AgentReplyError, match="Check that the server is running"):
+        make_manager(openai_base_url="http://127.0.0.1:9/v1").run_one(REVIEWER, "Check this")

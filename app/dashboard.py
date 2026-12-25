@@ -51,6 +51,10 @@ def _system_status(service: ResearchService) -> None:
         st.error("Not ready:\n" + "\n".join(f"- {p}" for p in problems))
     else:
         st.success("Ready", icon=":material/check:")
+    if not problems and st.button("Test the model", icon=":material/network_check:", width="stretch"):
+        with st.spinner("Asking the model a question..."):
+            check = service.check_model()
+        (st.success if check.ok else st.error)(check.message)
     for notice in settings.notices():
         st.caption(notice)
     web = settings.search_provider if settings.web_search_ready else "off"

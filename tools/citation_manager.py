@@ -117,7 +117,7 @@ class SourceRegistry:
             stored.retrieved_at = new.retrieved_at
             stored.retrieval_error = new.retrieval_error
             stored.injection_flags = new.injection_flags
-        for field in ("author", "published_at", "doi", "publisher", "citation_count"):
+        for field in ("author", "published_at", "doi", "publisher", "citation_count", "full_text_url"):
             if not getattr(stored, field):
                 setattr(stored, field, getattr(new, field))
         stored.credibility_notes = list(dict.fromkeys(stored.credibility_notes + new.credibility_notes))

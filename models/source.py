@@ -51,6 +51,7 @@ class Source(BaseModel):
     content_status: ContentStatus = ContentStatus.NONE
     retrieval_error: str | None = None
     doi: str | None = None
+    full_text_url: str | None = None
     citation_count: int | None = None
     found_by: str = ""
     for_verification: bool = False

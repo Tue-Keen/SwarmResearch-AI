@@ -122,6 +122,8 @@ uvicorn api.main:app             # API at http://localhost:8000, docs at /docs
 On Windows you can double-click `start.bat` instead: it sets up the settings file, installs everything the first time, then opens
 the dashboard.
 
+Use **Test the model** in the sidebar before the first run.
+
 You can run either or both; they share the database. Or use Docker for both:
 
 ```bash
@@ -155,6 +157,7 @@ curl -X POST http://localhost:8000/api/v1/research \
 | `POST /api/v1/research/{id}/cancel` | Stop before the next step |
 | `DELETE /api/v1/research/{id}` | Delete a run and all its data |
 | `GET /api/v1/system` | Configuration status |
+| `POST /api/v1/system/check-model` | Ask the model one tiny question to test the connection |
 
 ## Configuration
 
@@ -217,8 +220,9 @@ tests/
 - A matching quote proves that a source said something, not that it is true. Whether the quote
   supports the claim is still a model's judgement.
 - Source scores are simple rules based on site, type, date and similar signals.
-- Academic databases provide abstracts, so sample sizes and methods are often unavailable.
-- PDFs, pages behind a login and pages that need JavaScript cannot be read. When the search engine
+- Papers are read in full only when an open-access PDF can be downloaded. Otherwise only the abstract
+  is used, and sample sizes and methods are often unavailable.
+- Scanned PDFs, pages behind a login and pages that need JavaScript cannot be read. When the search engine
   gave an excerpt, it is used and labelled as an excerpt.
 - Sources are limited and searches are few, so a report can miss important evidence.
 - Do not rely on a report alone for medical, legal or financial decisions.

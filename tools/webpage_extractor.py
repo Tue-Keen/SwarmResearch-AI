@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import logging
 import re
 import threading
 from urllib.parse import urlsplit
@@ -10,9 +12,13 @@ from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup, Comment
 from pydantic import BaseModel
+from pypdf import PdfReader
 
 from tools.http_client import FetchError, HttpClient
 from tools.safety import UnsafeUrlError, sanitise_content
+
+# pypdf logs every oddity in a malformed file.
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 ROBOTS_AGENT = "SwarmResearchAI"
 MIN_TEXT = 200
@@ -33,9 +39,10 @@ class PageContent(BaseModel):
 
 
 class WebpageExtractor:
-    def __init__(self, http: HttpClient, respect_robots: bool = True):
+    def __init__(self, http: HttpClient, respect_robots: bool = True, pdf_max_pages: int = 60):
         self.http = http
         self.respect_robots = respect_robots
+        self.pdf_max_pages = pdf_max_pages
         self._robots: dict[str, RobotFileParser | None] = {}
         self._lock = threading.Lock()
 
@@ -50,6 +57,8 @@ class WebpageExtractor:
                 raise FetchError("robots.txt does not permit fetching this page")
         except UnsafeUrlError as error:
             raise FetchError(f"Blocked: {error}") from error
+        if "pdf" in content_type or body.startswith(b"%PDF-"):
+            return parse_pdf(body, final_url, self.pdf_max_pages)
         if "html" not in content_type and "text/plain" not in content_type:
             raise FetchError(f"Unsupported content type: {content_type.split(';')[0] or 'unknown'}")
         page = parse_html(body, final_url)
@@ -113,6 +122,38 @@ def parse_html(body: bytes | str, url: str) -> PageContent:
     clean = {k: sanitise_content(v)[0] if v else v for k, v in meta.items()}
     clean["publisher"] = clean["publisher"] or (urlsplit(url).hostname or "").removeprefix("www.")
     return PageContent(url=url, text=text, injection_flags=flags, **clean)
+
+
+def parse_pdf(body: bytes, url: str, max_pages: int) -> PageContent:
+    """Text of a PDF. Scanned documents have none, which is reported rather than hidden.
+
+    The file's own title and author fields are ignored: they are often leftovers from a template.
+    """
+    try:
+        reader = PdfReader(io.BytesIO(body))
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise FetchError("The PDF is password protected")
+        pages = [reader.pages[i].extract_text() or "" for i in range(min(len(reader.pages), max_pages))]
+    except FetchError:
+        raise
+    except Exception as error:  # pypdf raises many types on damaged or hostile files
+        raise FetchError(f"The PDF could not be read ({type(error).__name__})") from error
+    text, flags = sanitise_content("\n".join(_reflow(page) for page in pages))
+    if len(text) < MIN_TEXT:
+        raise FetchError("The PDF has no readable text (it may be a scan)")
+    return PageContent(
+        url=url,
+        publisher=(urlsplit(url).hostname or "").removeprefix("www."),
+        text=text,
+        injection_flags=flags,
+    )
+
+
+def _reflow(page: str) -> str:
+    """Join a page's short lines into paragraphs of a few sentences."""
+    text = re.sub(r"(?<=[a-z])-\s*\n\s*(?=[a-z])", "", page)
+    sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"(])", re.sub(r"\s+", " ", text).strip())
+    return "\n".join(" ".join(sentences[i : i + 4]) for i in range(0, len(sentences), 4))
 
 
 def _metadata(soup: BeautifulSoup) -> dict:

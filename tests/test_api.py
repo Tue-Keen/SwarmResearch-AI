@@ -85,3 +85,11 @@ def test_token_protection(make_client):
     assert client.get(BASE).status_code == 401
     assert client.get(BASE, headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get(BASE, headers={"Authorization": "Bearer a-long-test-token"}).status_code == 200
+
+
+def test_model_check(make_client, model):
+    client = make_client()
+    assert client.post("/api/v1/system/check-model").json()["ok"]
+    model.replies["Connection Check"] = lambda p, n: RuntimeError("Connection error.")
+    failed = client.post("/api/v1/system/check-model").json()
+    assert not failed["ok"] and "server is running" in failed["message"]

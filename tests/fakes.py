@@ -288,6 +288,7 @@ class FakeModel:
             "Critical Analysis Agent": critique,
             "Research Report Writer": write,
             "Final Quality Reviewer": review,
+            "Connection Check": lambda p, n: {"capital": "Paris", "population_is_known": True},
         }
         self.calls: list[tuple[str, dict]] = []
         self.delay = 0.0

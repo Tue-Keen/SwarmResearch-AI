@@ -1,7 +1,7 @@
 """Academic discovery through OpenAlex, Crossref and Semantic Scholar.
 
-These return metadata and, when available, the abstract. Sources are therefore stored as
-ABSTRACT, never as full text.
+These return metadata, the abstract when available, and sometimes a link to an open-access PDF.
+A paper is stored as ABSTRACT until the collector has really read that PDF.
 """
 
 from __future__ import annotations
@@ -76,6 +76,7 @@ class OpenAlex(AcademicProvider):
                     content=self.abstract(row.get("abstract_inverted_index")),
                     doi=doi,
                     citation_count=row.get("cited_by_count"),
+                    full_text_url=(row.get("best_oa_location") or {}).get("pdf_url"),
                     credibility_notes=notes,
                 )
             )
@@ -124,7 +125,7 @@ class Crossref(AcademicProvider):
 
 class SemanticScholar(AcademicProvider):
     name = "semantic_scholar"
-    fields = "title,abstract,authors,year,publicationDate,venue,externalIds,url,citationCount"
+    fields = "title,abstract,authors,year,publicationDate,venue,externalIds,url,citationCount,openAccessPdf"
 
     def search(self, query: str, limit: int) -> list[Source]:
         key = self.settings.semantic_scholar_api_key.get_secret_value()
@@ -151,6 +152,7 @@ class SemanticScholar(AcademicProvider):
                     content=row.get("abstract"),
                     doi=doi,
                     citation_count=row.get("citationCount"),
+                    full_text_url=(row.get("openAccessPdf") or {}).get("url") or None,
                 )
             )
         return papers

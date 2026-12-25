@@ -161,6 +161,8 @@ def _automatic_limits(result: ResearchResult, version: ReportVersion, warnings: 
             "These numbers in the text could not be matched to a source: "
             f"{', '.join(version.audit.unsupported_numbers)}."
         )
+    if version.audit.nothing_verified:
+        notes.append("None of the claims could be verified, so the quality score is limited to 60.")
     if version.audit.uncited_findings:
         notes.append(f"{_plural(len(version.audit.uncited_findings), 'finding')} above has no supporting source.")
     notes += [w for w in warnings if "search failed" in w or "failed:" in w]

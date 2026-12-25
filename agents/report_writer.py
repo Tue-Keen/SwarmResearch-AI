@@ -160,7 +160,12 @@ def audit_draft(draft: ReportDraft, result: ResearchResult) -> tuple[ReportDraft
     text = "\n".join([draft.title, *(getattr(draft, f) for f in _PROSE), *(f.statement for f in draft.key_findings)])
     audit.unsupported_numbers = unknown_numbers(text, known_numbers(result))
 
-    if audit.unknown_citations or audit.unsupported_numbers:
+    audit.nothing_verified = not any(c.status == VerificationStatus.VERIFIED for c in result.claims)
+
+    if audit.nothing_verified:
+        # However well written, a report without one verified claim does not settle its question.
+        audit.score_cap = 60
+    elif audit.unknown_citations or audit.unsupported_numbers:
         audit.score_cap = 70
     elif audit.uncited_findings:
         audit.score_cap = 80

@@ -63,6 +63,14 @@ def audit_issues(audit: AuditResult) -> list[ReviewIssue]:
                 suggested_fix="Remove them or use the numbers in the record.",
             )
         )
+    if audit.nothing_verified:
+        issues.append(
+            ReviewIssue(
+                severity="major",
+                description="No claim is verified, so the question is not settled.",
+                suggested_fix="Say plainly in the summary and conclusions what the evidence cannot answer.",
+            )
+        )
     if audit.uncited_findings:
         issues.append(
             ReviewIssue(severity="major", description=f"Findings without a source: {audit.uncited_findings}.")

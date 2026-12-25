@@ -444,7 +444,7 @@ def test_a_real_reply_from_a_small_local_model(request_, registry):
     result = ResearchResult(request=request_, sources=registry.all(), claims=claims)
     raw = (Path(__file__).parent / "data" / "gemma_4_e4b_report.txt").read_text(encoding="utf-8")
     clean, audit = report_writer.audit_draft(parse_reply(raw, ReportDraft), result)
-    assert audit.clean and audit.score_cap == 100
+    assert audit.clean and audit.nothing_verified and audit.score_cap == 60
     assert [f.label for f in clean.key_findings] == [EpistemicLabel.UNCERTAIN] * 2
     assert len(audit.relabelled_findings) == 2
 

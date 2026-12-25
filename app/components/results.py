@@ -86,7 +86,8 @@ def _headline(service: ResearchService, run: RunSummary, result: ResearchResult,
     elif not version.approved:
         st.warning(
             f"This report did not pass the quality review (threshold {service.settings.quality_threshold}). "
-            "Read it with care."
+            + ("None of its claims could be verified. " if version.audit.nothing_verified else "")
+            + "Read it with care."
         )
     name = f"research-{run.id[:8]}-v{version.version}"
     buttons = st.columns(4)

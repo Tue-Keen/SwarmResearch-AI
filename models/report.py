@@ -55,6 +55,7 @@ class AuditResult(BaseModel):
     uncited_findings: list[str] = Field(default_factory=list)
     unsupported_numbers: list[str] = Field(default_factory=list)
     relabelled_findings: list[str] = Field(default_factory=list)
+    nothing_verified: bool = False
     score_cap: int = 100
 
     @property

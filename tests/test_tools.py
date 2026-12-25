@@ -504,13 +504,16 @@ def test_model_names_reach_the_server_unchanged(make_settings):
     assert make_settings(openai_model="openai/gpt-x").litellm_model == "openai/gpt-x"
 
 
-def test_a_paper_that_never_mentions_the_topic_comes_last(make_http, make_settings):
+@pytest.mark.parametrize(
+    "first", ["Mindfulness can improve long term memory", "Repetitive thoughts improve long term memory"]
+)
+def test_a_paper_that_never_mentions_the_topic_comes_last(make_http, make_settings, first):
     """A mindfulness trial once outranked papers on spaced repetition: "improve", "long" and "term" all matched."""
 
     def item(title: str) -> dict:
         return FakeWeb.paper() | {"title": title, "doi": f"https://doi.org/10.1/{title.split()[0]}"}
 
-    rows = [item("Mindfulness can improve long term memory"), item("Repetition in schools")]
+    rows = [item(first), item("Spaced repetition in schools")]
     http = make_http(lambda r: httpx.Response(200, json={"results": rows}))
     academic = AcademicSearch.from_settings(make_settings(), http)
     question = "Spaced repetition Does spaced repetition improve long-term memory?"
@@ -518,4 +521,4 @@ def test_a_paper_that_never_mentions_the_topic_comes_last(make_http, make_settin
         SourceRegistry(1), None, academic, WebpageExtractor(http), question, [], topic="Spaced repetition"
     )
     [paper] = collector.collect([Subtask(agent="academic", question="q")], 1, 3)
-    assert paper.title.startswith("Repetition")
+    assert paper.title.startswith("Spaced")

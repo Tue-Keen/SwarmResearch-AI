@@ -116,7 +116,8 @@ class Collector:
     def _relevance(self, item: SearchHit | Source) -> int:
         """0 to 4, by how many of the question's words the title and text mention, plus 1 for a review.
 
-        A result with none of the topic's words is 0, however many general words it shares.
+        A result with none of the topic's words is 0, and one with only half of them at most 1,
+        however many general words it shares.
 
         Coarse, so that among similar results the search engines' own order still counts.
         """
@@ -130,6 +131,8 @@ class Collector:
         if topic and not topic & present:
             return 0
         found = wanted & present
+        if topic and 2 * len(topic & present) <= len(topic):
+            return min(1, len(found))
         return round(4 * len(found) / len(wanted)) + bool(found and REVIEW.search(item.title))
 
     def _search(self, kind: str, query: str, limit: int) -> list[SearchHit | Source]:

@@ -93,9 +93,11 @@ class Settings(BaseSettings):
         """The model string LiteLLM (used inside Swarms) needs.
 
         A custom base URL is an OpenAI-compatible server, which LiteLLM selects by the
-        ``openai/`` prefix. Without one, the model name is passed through untouched.
+        ``openai/`` prefix. It is added even to a name that starts with ``openai/``, because LiteLLM
+        strips one prefix and the server needs its own name back. Without a base URL, the name is
+        passed through untouched.
         """
-        if self.openai_base_url and not self.openai_model.startswith("openai/"):
+        if self.openai_base_url:
             return f"openai/{self.openai_model}"
         return self.openai_model
 

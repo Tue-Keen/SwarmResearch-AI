@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import threading
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup, Comment
@@ -25,12 +25,27 @@ MIN_TEXT = 200
 _HIDDEN = re.compile(
     r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|opacity\s*:\s*0(?![.\d])", re.I
 )
-_NOISE = ["script", "style", "noscript", "template", "svg", "iframe", "form", "nav", "footer", "aside", "button"]
+_NOISE = [
+    "input",
+    "select",
+    "textarea",
+    "script",
+    "style",
+    "noscript",
+    "template",
+    "svg",
+    "iframe",
+    "nav",
+    "footer",
+    "aside",
+    "button",
+]
 
 
 class PageContent(BaseModel):
     url: str
     title: str = ""
+    doi: str | None = None
     publisher: str = ""
     author: str | None = None
     published_at: str | None = None
@@ -120,6 +135,7 @@ def parse_html(body: bytes | str, url: str) -> PageContent:
     text = "\n".join(lines) if lines else root.get_text("\n", strip=True)
     text, flags = sanitise_content(text)
     clean = {k: sanitise_content(v)[0] if v else v for k, v in meta.items()}
+    clean["doi"] = find_doi(meta["doi"] or "") or find_doi(url)
     clean["publisher"] = clean["publisher"] or (urlsplit(url).hostname or "").removeprefix("www.")
     return PageContent(url=url, text=text, injection_flags=flags, **clean)
 
@@ -147,6 +163,11 @@ def parse_pdf(body: bytes, url: str, max_pages: int) -> PageContent:
         text=text,
         injection_flags=flags,
     )
+
+
+def find_doi(text: str) -> str | None:
+    match = re.search(r"\b10\.\d{4,9}/[^\s\"<>?#&]+", unquote(text))
+    return match.group().rstrip(".,;)/").lower() if match else None
 
 
 def _reflow(page: str) -> str:
@@ -185,6 +206,7 @@ def _metadata(soup: BeautifulSoup) -> dict:
     if author.startswith("http"):
         author = ""
     return {
+        "doi": meta("citation_doi", "dc.identifier", "DC.Identifier"),
         "title": title[:300],
         "publisher": meta("og:site_name")[:200],
         "author": author[:200] or None,

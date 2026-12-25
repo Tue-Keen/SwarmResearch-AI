@@ -10,6 +10,7 @@ from itertools import combinations
 from agents.base import AgentSpec
 from models.research import Calculation, CalculationResult, Conflict, DataFindings, DataPoint
 from tools.citation_manager import SourceRegistry, quote_in_text
+from tools.numbers import unit_scale, values_in
 
 SPEC = AgentSpec(
     key="data",
@@ -25,27 +26,13 @@ say so in the metric name. Describe trends only across periods you have data for
     output=DataFindings,
 )
 
-_NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
 CONFLICT_TOLERANCE = 0.05
 
 
-def numbers_in(text: str) -> list[float]:
-    found = []
-    for match in _NUMBER.findall(re.sub(r"[\u2212\u2013](?=\d)", "-", text)):
-        try:
-            found.append(float(match.replace(",", "")))
-        except ValueError:
-            continue
-    return found
-
-
-def _states(quote: str, value: float) -> bool:
-    """Whether the quote contains the value, allowing 2.5 million to be given as 2500000."""
-    for number in numbers_in(quote):
-        for scale in (1, 1e3, 1e6, 1e9, 1e12):
-            if math.isclose(abs(number) * scale, abs(value), rel_tol=1e-6, abs_tol=1e-9):
-                return True
-    return False
+def _states(quote: str, value: float, unit: str) -> bool:
+    """Whether the quote gives this value, in the quote's own scale or the unit's."""
+    asked = {abs(value), abs(value) * unit_scale(unit)}
+    return any(math.isclose(abs(n), a, rel_tol=1e-6, abs_tol=1e-9) for n in values_in(quote) for a in asked)
 
 
 def check_data_points(
@@ -61,11 +48,18 @@ def check_data_points(
             source
             and math.isfinite(point.value)
             and quote_in_text(point.quote, source.content)
-            and _states(point.quote, point.value)
+            and _states(point.quote, point.value, point.unit)
         ):
             rejected += 1
             continue
-        same = next((p for p in [*existing, *kept] if _key(p) == _key(point) and p.source_id == source.id), None)
+        same = next(
+            (
+                p
+                for p in [*existing, *kept]
+                if _key(p) == _key(point) and p.source_id == source.id and p.value == point.value
+            ),
+            None,
+        )
         if same:
             ids[point.id] = same.id
             continue
@@ -76,9 +70,9 @@ def check_data_points(
 
 
 def _key(point: DataPoint) -> tuple[str, ...]:
-    return tuple(
-        re.sub(r"\W+", " ", part.lower()).strip() for part in (point.metric, point.entity, point.period, point.unit)
-    )
+    names = (re.sub(r"\W+", " ", part.lower()).strip() for part in (point.metric, point.entity, point.period))
+    # The unit keeps its symbols: dollars are not euros.
+    return (*names, " ".join(point.unit.lower().split()))
 
 
 def calculate(requests: list[Calculation], points: list[DataPoint], ids: dict[str, str]) -> list[CalculationResult]:
@@ -87,7 +81,7 @@ def calculate(requests: list[Calculation], points: list[DataPoint], ids: dict[st
     results = []
     for request in requests:
         wanted = [ids[i] for i in request.inputs if i in ids]
-        if len(wanted) != len(request.inputs) or len(wanted) < 2:
+        if len(wanted) != len(request.inputs) or len(set(wanted)) != len(wanted) or len(wanted) < 2:
             continue
         inputs = [by_id[i] for i in wanted if i in by_id]
         units = {p.unit.strip().lower() for p in inputs}
@@ -124,7 +118,9 @@ def numeric_conflicts(points: list[DataPoint]) -> list[Conflict]:
     """The same metric, entity, period and unit, reported differently by different sources."""
     groups: dict[tuple[str, ...], list[DataPoint]] = defaultdict(list)
     for point in points:
-        groups[_key(point)].append(point)
+        # Without a period, two figures may simply be from different years.
+        if point.period.strip():
+            groups[_key(point)].append(point)
     conflicts = []
     for group in groups.values():
         for a, b in combinations(group, 2):

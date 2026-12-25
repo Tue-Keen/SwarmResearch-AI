@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
 from models.claim import ClaimCategory, Evidence, VerificationStatus
 from models.source import SourceType
@@ -125,9 +125,17 @@ class Subtask(AgentOutput):
     search_queries: list[str] = Field(default_factory=list)
 
 
+def _known_category(value):
+    """A label the model made up means only that no special category was chosen."""
+    return value if value in set(ClaimCategory) else ClaimCategory.GENERAL
+
+
+Category = Annotated[ClaimCategory, BeforeValidator(_known_category)]
+
+
 class ResearchPlan(AgentOutput):
     interpretation: str
-    category: ClaimCategory = ClaimCategory.GENERAL
+    category: Category = ClaimCategory.GENERAL
     complexity: Literal["simple", "moderate", "complex"] = "moderate"
     research_areas: list[str] = Field(default_factory=list)
     subtasks: list[Subtask] = Field(min_length=1)
@@ -142,7 +150,7 @@ class CoordinatorReview(AgentOutput):
 
 class ClaimDraft(AgentOutput):
     text: str = Field(description="One checkable factual statement")
-    category: ClaimCategory = ClaimCategory.GENERAL
+    category: Category = ClaimCategory.GENERAL
     importance: Literal["high", "medium", "low"] = "medium"
     evidence: list[Evidence] = Field(default_factory=list)
 
@@ -178,7 +186,7 @@ class DataPoint(AgentOutput):
     metric: str
     entity: str = ""
     period: str = ""
-    value: float
+    value: Annotated[float, BeforeValidator(lambda v: v.replace(",", "").strip(" %$") if isinstance(v, str) else v)]
     unit: str = ""
     source_id: str
     quote: str = Field(description="Exact words from the source that contain the number")

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 
 class VerificationStatus(StrEnum):
@@ -34,7 +34,7 @@ class Evidence(BaseModel):
 
     source_id: str
     quote: str = Field(description="Exact words copied from the source, at least a full clause")
-    stance: Literal["supports", "contradicts"] = "supports"
+    stance: Annotated[Literal["supports", "contradicts"], BeforeValidator(lambda v: v or "supports")] = "supports"
     located: bool = False
 
 
@@ -47,6 +47,7 @@ class Claim(BaseModel):
     found_by: str = ""
     status: VerificationStatus = VerificationStatus.UNVERIFIED
     explanation: str = "Not yet checked."
+    checked: bool = False
     flags: list[str] = Field(default_factory=list)
 
     def located_evidence(self, stance: str = "supports") -> list[Evidence]:

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from agents.base import AgentSpec
+from agents.report_writer import unknown_numbers
 from models.claim import Claim, VerificationStatus
 from models.research import Conflict, CriticalAnalysis
-from tools.citation_manager import SourceRegistry
+from tools.citation_manager import SourceRegistry, remove_unknown_citations
 
 SPEC = AgentSpec(
     key="critic",
@@ -22,13 +23,14 @@ padding it with generic remarks.
 )
 
 
-def check_conflicts(conflicts: list[Conflict], registry: SourceRegistry) -> list[Conflict]:
-    """Drop unknown source ids, and conflicts that then name no source."""
+def check_conflicts(conflicts: list[Conflict], registry: SourceRegistry, known: list[float]) -> list[Conflict]:
+    """Keep conflicts that name a retrieved source and state no number that is in none."""
     kept = []
     for conflict in conflicts:
         ids = [s.id for i in conflict.source_ids if (s := registry.get(i))]
-        if ids:
-            kept.append(conflict.model_copy(update={"source_ids": list(dict.fromkeys(ids))}))
+        text, _ = remove_unknown_citations(conflict.description, set(ids))
+        if ids and not unknown_numbers(text, known):
+            kept.append(conflict.model_copy(update={"description": text, "source_ids": list(dict.fromkeys(ids))}))
     return kept
 
 

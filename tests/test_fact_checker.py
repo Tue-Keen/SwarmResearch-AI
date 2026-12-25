@@ -104,3 +104,32 @@ def test_claims_without_a_verdict_stay_unverified(sources):
 def test_disputed_claims_become_conflicts(sources):
     [conflict] = claim_conflicts([check(sources, S.CONTRADICTED, ["S2"], against=["S1"])])
     assert conflict.source_ids == ["S2", "S1"]
+
+
+def test_the_same_quote_read_as_a_contradiction_counts_against_the_claim(sources):
+    claim = Claim(id="C1", text="Finished in 1901", evidence=[Evidence(source_id="S1", quote=TEXT, located=True)])
+    against = Evidence(source_id="S1", quote=TEXT, stance="contradicts")
+    verdict = Verdict(claim_id="C1", status=S.CONTRADICTED, explanation="It says 1887.", evidence=[against])
+    assert adjudicate(claim, verdict, sources).status == S.CONTRADICTED
+    assert [e.stance for e in claim.evidence] == ["contradicts"]
+
+
+def test_an_unproven_contradiction_is_not_partial_support(sources):
+    assert check(sources, S.CONTRADICTED, ["S1"]).status == S.UNVERIFIED
+
+
+def test_a_failed_recheck_keeps_earlier_verdicts(sources):
+    claim = check(sources, S.VERIFIED, ["S1"])
+    adjudicate_all([claim], None, sources)
+    assert claim.status == S.VERIFIED
+
+
+def test_a_paper_and_its_listing_are_not_two_sources(registry):
+    title = "Aspirin and mortality in older adults"
+    paper = {"source_type": SourceType.ACADEMIC, "is_primary": True}
+    registry.add(make_source("https://doi.org/10.1000/abc", TEXT, title=title, doi="10.1000/abc", **paper))
+    registry.add(make_source("https://pubmed.ncbi.nlm.nih.gov/1/", TEXT, title=f"{title} - PubMed", **paper))
+    assert len(registry) == 1
+    for page in ("a", "b"):
+        registry.add(make_source(f"https://www.stanford.edu/{page}", TEXT, title=f"Page {page}", **paper))
+    assert check(registry, S.VERIFIED, ["S2", "S3"], ClaimCategory.HEALTH).status == S.PARTIALLY_VERIFIED

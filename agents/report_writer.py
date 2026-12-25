@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 
 from agents.base import AgentSpec
-from agents.data_analyst import numbers_in
 from models.claim import Claim, VerificationStatus
 from models.report import AuditResult, EpistemicLabel, ReportDraft, ResearchResult, ReviewIssue
 from tools.citation_manager import CITATION, cited_ids, remove_unknown_citations
+from tools.numbers import amounts_in, matches, values_in
 
 SPEC = AgentSpec(
     key="writer",
@@ -59,6 +58,7 @@ def research_record(result: ResearchResult) -> str:
                 "notes": s.credibility_notes,
             }
             for s in result.sources
+            if s.content
         ],
         "claims": [
             c.model_dump(
@@ -106,23 +106,21 @@ def _finding_label(asked: EpistemicLabel, claims: list[Claim]) -> EpistemicLabel
     return L.UNCERTAIN
 
 
-def _known_numbers(result: ResearchResult) -> list[float]:
-    texts = [s.content for s in result.sources] + [s.published_at or "" for s in result.sources]
-    known = [n for text in texts for n in numbers_in(text)]
+def known_numbers(result: ResearchResult) -> list[float]:
+    """Every number the record gives a reason to write."""
+    texts = [result.request.topic, result.request.question]
+    texts += [part for s in result.sources for part in (s.content, s.title, s.published_at or "")]
+    known = [n for text in texts for n in values_in(text)]
     known += [d.value for d in result.data_points] + [c.result for c in result.calculations]
-    # Counting the evidence itself is legitimate: "3 of 12 sources".
+    # Counts of the evidence, and credibility scores out of 100, are in the writer's record.
     known += list(range(max(len(result.sources), len(result.claims)) + 1))
+    known += [s.score.overall for s in result.sources if s.score] + [100]
     return known
 
 
-def _is_known(number: float, known: list[float]) -> bool:
-    for value in known:
-        if math.isclose(abs(value), abs(number), rel_tol=1e-9, abs_tol=1e-9):
-            return True
-        # Rounding for prose is fine: 42.37 may be written as 42.4 or 42.
-        if any(round(abs(value), places) == abs(number) for places in (0, 1, 2)) and abs(value) >= 1:
-            return True
-    return False
+def unknown_numbers(text: str, known: list[float]) -> list[str]:
+    text = re.sub(r"\b[CD]\d+\b", "", CITATION.sub("", text))
+    return list(dict.fromkeys(a.text for a in amounts_in(text) if not matches(a, known)))
 
 
 def audit_draft(draft: ReportDraft, result: ResearchResult) -> tuple[ReportDraft, AuditResult]:
@@ -137,14 +135,17 @@ def audit_draft(draft: ReportDraft, result: ResearchResult) -> tuple[ReportDraft
         audit.unknown_citations.extend(u for u in unknown if u not in audit.unknown_citations)
         return re.sub(r"(?m)^#{1,6}\s*(.+)$", r"**\1**", text)
 
-    for field in _PROSE:
+    for field in ("title", *_PROSE):
         setattr(draft, field, clean(getattr(draft, field)))
 
     for finding in draft.key_findings:
         finding.statement = clean(finding.statement)
-        backing = [claims[i] for i in finding.claim_ids if i in claims]
+        named = [i.upper() for text in finding.claim_ids for i in re.findall(r"C\d+", text, re.IGNORECASE)]
+        backing = [claims[i] for i in dict.fromkeys(named) if i in claims]
         finding.claim_ids = [c.id for c in backing]
-        label = _finding_label(finding.label, backing)
+        # A finding that also rests on a claim nobody made is not a verified fact.
+        invented = len(backing) < len(set(named))
+        label = _finding_label(finding.label, [] if invented else backing)
         if label != finding.label:
             audit.relabelled_findings.append(f'"{finding.statement[:120]}" changed from {finding.label} to {label}')
             finding.label = label
@@ -156,12 +157,8 @@ def audit_draft(draft: ReportDraft, result: ResearchResult) -> tuple[ReportDraft
             else:
                 audit.uncited_findings.append(finding.statement[:160])
 
-    known = _known_numbers(result)
-    text = "\n".join([*(getattr(draft, f) for f in _PROSE), *(f.statement for f in draft.key_findings)])
-    text = re.sub(r"\b[CD]\d+\b", "", CITATION.sub("", text))
-    for number in dict.fromkeys(numbers_in(text)):
-        if not _is_known(number, known):
-            audit.unsupported_numbers.append(f"{number:g}")
+    text = "\n".join([draft.title, *(getattr(draft, f) for f in _PROSE), *(f.statement for f in draft.key_findings)])
+    audit.unsupported_numbers = unknown_numbers(text, known_numbers(result))
 
     if audit.unknown_citations or audit.unsupported_numbers:
         audit.score_cap = 70

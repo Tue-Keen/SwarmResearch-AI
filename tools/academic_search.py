@@ -132,7 +132,8 @@ class SemanticScholar(AcademicProvider):
         data = self.http.request_json(
             "GET",
             "https://api.semanticscholar.org/graph/v1/paper/search",
-            params={"query": query, "limit": limit, "fields": self.fields},
+            # Its search finds nothing for hyphenated terms.
+            params={"query": query.replace("-", " "), "limit": limit, "fields": self.fields},
             headers={"x-api-key": key} if key else {},
         )
         papers = []

@@ -54,7 +54,12 @@ class TavilySearch(SearchProvider):
             "POST",
             "https://api.tavily.com/search",
             headers={"Authorization": f"Bearer {self.key}"},
-            json={"query": query[:400], "max_results": min(limit, 20), "search_depth": "basic"},
+            json={
+                "query": query[:400],
+                "max_results": min(limit, 20),
+                "search_depth": "basic",
+                "include_published_date": True,
+            },
         )
         return _hits(data.get("results") or [], "url", "content", "published_date")
 
@@ -67,7 +72,7 @@ class BraveSearch(SearchProvider):
             "GET",
             "https://api.search.brave.com/res/v1/web/search",
             headers={"X-Subscription-Token": self.key, "Accept": "application/json"},
-            params={"q": query[:400], "count": min(limit, 20), "text_decorations": "false"},
+            params={"q": " ".join(query.split()[:50])[:400], "count": min(limit, 20), "text_decorations": "false"},
         )
         return _hits((data.get("web") or {}).get("results") or [], "url", "description", "page_age")
 

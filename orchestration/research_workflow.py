@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -34,10 +35,11 @@ from models.research import (
 )
 from models.source import Source
 from orchestration.agent_manager import AgentManager
-from orchestration.state_manager import RunGuard, RunStopped, StateManager
+from orchestration.state_manager import RunCancelled, RunGuard, RunStopped, StateManager
 from reports.renderer import render_markdown
-from tools.citation_manager import SourceRegistry
+from tools.citation_manager import SourceRegistry, remove_unknown_citations
 from tools.collector import Collector, evidence_pack
+from tools.numbers import values_in
 
 log = logging.getLogger("swarmresearch.workflow")
 
@@ -116,9 +118,11 @@ class ResearchWorkflow:
             self._write_and_review()
         except RunStopped as stop:
             # A finished draft is worth keeping even if a limit stopped a later revision.
-            if self.result.final is None:
+            if self.result.final is None or isinstance(stop, RunCancelled):
                 raise
             self.state.warn(f"{stop} The best report finished before that was kept.")
+        if isinstance(self.guard.stopped, RunCancelled):
+            raise self.guard.stopped
         self._save()
         return self.result
 
@@ -136,7 +140,7 @@ class ResearchWorkflow:
     def _research(self) -> None:
         self.state.stage(Stage.GATHERING)
         # Room is held back for follow-up research and independent verification.
-        sources = self._collect(self.result.plan.subtasks, share=0.65)
+        sources = self._collect(self.result.plan.subtasks, self._limit(0.65))
         if not self._readable(sources):
             detail = " ".join(self.state.progress.warnings[-3:])
             raise ResearchFailed(f"No readable sources were found, so no report was written. {detail}".strip())
@@ -159,13 +163,17 @@ class ResearchWorkflow:
                 break
             self.state.stage(Stage.GATHERING)
             tasks = review.follow_up_subtasks[: self.profile.max_subtasks]
-            sources = self._collect(tasks, share=0.85)
+            sources = self._collect(tasks, self._limit(0.75))
             if not self._readable(sources):
                 break
             self._run_research_agents(list(dict.fromkeys(t.agent for t in tasks)), tasks, sources)
 
-    def _collect(self, tasks: list[Subtask], share: float, verification: bool = False) -> list[Source]:
-        limit = max(1, round(self.max_sources * share))
+    def _limit(self, share: float) -> int:
+        """Part of the source allowance. At least one place is kept for revisions if they can happen."""
+        kept = 1 if self.settings.max_revision_loops and self.max_sources > 2 else 0
+        return max(1, min(round(self.max_sources * share), self.max_sources - kept))
+
+    def _collect(self, tasks: list[Subtask], limit: int, verification: bool = False) -> list[Source]:
         new = self.collector.collect(
             tasks,
             self.profile.queries_per_subtask,
@@ -206,13 +214,17 @@ class ResearchWorkflow:
         )
 
     def _merge(self, drafts, agent: str) -> None:
-        _, rejected = researcher.merge_claims(
+        _, rejected, left_out = researcher.merge_claims(
             self.result.claims, drafts, agent, self.registry, self.settings.max_claims
         )
         if rejected:
             self.state.warn(
                 f"{rejected} quote(s) from the {agent.replace('-', ' ')} were not in the cited source "
                 "and were discarded."
+            )
+        if left_out:
+            self.state.warn(
+                f"More claims were found than MAX_CLAIMS ({self.settings.max_claims}) allows; some were left out."
             )
 
     def _take_primary(self, findings: PrimaryFindings) -> None:
@@ -255,7 +267,7 @@ class ResearchWorkflow:
                 Subtask(agent="data", question=c.text, search_queries=[c.text[:200]])
                 for c in claims[: self.profile.verification_queries]
             ]
-            self._collect(queries, share=0.95, verification=True)
+            self._collect(queries, self._limit(0.85), verification=True)
         self._check_claims(self.result.claims, with_critic=True)
 
     def _check_claims(self, claims: list[Claim], with_critic: bool) -> None:
@@ -275,8 +287,11 @@ class ResearchWorkflow:
         if critique:
             self.result.critique = critique
         reported = critical_analyst.check_conflicts(
-            (critique or self.result.critique or CriticalAnalysis()).conflicts, self.registry
+            (critique or self.result.critique or CriticalAnalysis()).conflicts,
+            self.registry,
+            report_writer.known_numbers(self.result),
         )
+        self._clean_explanations(claims)
         self.result.conflicts = [
             *data_analyst.numeric_conflicts(self.result.data_points),
             *critical_analyst.claim_conflicts(self.result.claims),
@@ -284,6 +299,17 @@ class ResearchWorkflow:
         ]
         self.state.claims(self.result.claims, len(self.checked))
         self._save()
+
+    def _clean_explanations(self, claims: list[Claim]) -> None:
+        """Explanations are printed in the report, so they get the same checks as its text."""
+        ids = {s.id for s in self.result.sources if s.content}
+        known = report_writer.known_numbers(self.result)
+        for claim in claims:
+            known_here = known + values_in(claim.text)
+            claim.explanation, _ = remove_unknown_citations(claim.explanation, ids)
+            if numbers := report_writer.unknown_numbers(claim.explanation, known_here):
+                note = f"The explanation mentions numbers that are in no source: {', '.join(numbers)}"
+                claim.flags = list(dict.fromkeys([*claim.flags, note]))
 
     # --- 4. Writing, review and revision -----------------------------------------------------
 
@@ -294,7 +320,7 @@ class ResearchWorkflow:
             if attempt:
                 self.state.update(revision=attempt)
                 self.state.stage(Stage.REVISING)
-                self._fix_evidence(issues)
+                self._fix_evidence(issues, self.settings.max_revision_loops - attempt + 1)
             self.state.stage(Stage.WRITING_AND_REVIEW)
             try:
                 version, review = self._write_version(attempt + 1, previous, issues)
@@ -351,16 +377,20 @@ class ResearchWorkflow:
         self._save()
         return version, review
 
-    def _fix_evidence(self, issues: list[ReviewIssue]) -> None:
+    def _fix_evidence(self, issues: list[ReviewIssue], revisions_left: int) -> None:
         """Send evidence problems back to the agents responsible before rewriting."""
+        used = len(self.registry)
+        limit = used + math.ceil((self.max_sources - used) / revisions_left)
         tasks = [
             Subtask(agent=i.responsible, question=i.description, search_queries=i.search_queries)
             for i in issues
             if i.responsible in RESEARCH_AGENTS and i.search_queries
         ]
         before = {c.id for c in self.result.claims}
-        if tasks:
-            sources = self._collect(tasks, share=1.0)
+        if tasks and limit == used:
+            self.state.warn("The reviewer asked for more evidence, but the source limit was already reached.")
+        elif tasks:
+            sources = self._collect(tasks, limit)
             if self._readable(sources):
                 self._run_research_agents(list(dict.fromkeys(t.agent for t in tasks)), tasks, sources)
         if any(i.responsible == "fact_checker" for i in issues):

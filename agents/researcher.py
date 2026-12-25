@@ -41,30 +41,33 @@ def classify_claim(text: str, given: ClaimCategory) -> ClaimCategory:
     return given
 
 
-def _signature(text: str) -> tuple[frozenset[str], frozenset[str], bool]:
-    words = frozenset(re.findall(r"[^\W\d_]{3,}", text.lower()))
-    negated = bool(re.search(r"\b(not|no|never|without|fails?|lacks?)\b|n't\b", text.lower()))
-    return words, frozenset(re.findall(r"\d+(?:\.\d+)?", text.replace(",", ""))), negated
+def _wording(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d)", "", text.lower()))
 
 
 def same_claim(a: str, b: str) -> bool:
-    """Near-identical wording with the same numbers and the same polarity."""
-    words_a, numbers_a, negated_a = _signature(a)
-    words_b, numbers_b, negated_b = _signature(b)
-    if numbers_a != numbers_b or negated_a != negated_b or not (words_a | words_b):
-        return False
-    return len(words_a & words_b) / len(words_a | words_b) >= 0.8
+    """The same words in the same order.
+
+    Deliberately strict. A repeated claim is harmless, but merging "rose" with "fell" would let
+    evidence for one count as support for the other.
+    """
+    return bool(_wording(a)) and _wording(a) == _wording(b)
+
+
+_RANK = {"high": 0, "medium": 1, "low": 2}
 
 
 def merge_claims(
     existing: list[Claim], drafts: list[ClaimDraft], found_by: str, registry: SourceRegistry, limit: int
-) -> tuple[list[Claim], int]:
+) -> tuple[list[Claim], int, int]:
     """Add drafts to the claim list, keeping only quotes that are really in their source.
 
-    Returns the new claims and how many quotes were rejected.
+    When the list is full, a more important claim replaces an unchecked, less important one.
+    Returns (new claims, quotes rejected, claims left out).
     """
     added: list[Claim] = []
-    rejected = 0
+    rejected = left_out = 0
+    next_id = max((int(c.id[1:]) for c in existing), default=0) + 1
     for draft in drafts:
         text = draft.text.strip()
         if not text:
@@ -77,15 +80,21 @@ def merge_claims(
             match.evidence += [e for e in evidence if (e.source_id, e.quote) not in seen]
             continue
         if len(existing) >= limit:
-            continue
+            left_out += 1
+            weakest = max((c for c in existing if not c.checked), key=lambda c: _RANK[c.importance], default=None)
+            if weakest is None or _RANK[weakest.importance] <= _RANK[draft.importance]:
+                continue
+            existing.remove(weakest)
+            added = [c for c in added if c is not weakest]
         claim = Claim(
-            id=f"C{len(existing) + 1}",
+            id=f"C{next_id}",
             text=text,
             category=classify_claim(text, draft.category),
             importance=draft.importance,
             evidence=evidence,
             found_by=found_by,
         )
+        next_id += 1
         existing.append(claim)
         added.append(claim)
-    return added, rejected
+    return added, rejected, left_out

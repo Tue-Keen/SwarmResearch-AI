@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import logging
 import re
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
 T = TypeVar("T", bound=BaseModel)
+log = logging.getLogger("swarmresearch.agents")
 
 EVIDENCE_RULES = """\
 Rules that always apply:
@@ -31,7 +34,7 @@ class AgentSpec:
 
     @property
     def system_prompt(self) -> str:
-        schema = json.dumps(self.output.model_json_schema(), separators=(",", ":"))
+        schema = json.dumps(reply_schema(self.output), separators=(",", ":"))
         return (
             f"You are the {self.name.replace('-', ' ')}. {self.description}\n\n"
             f"{self.instructions.strip()}\n\n{EVIDENCE_RULES}\n\n"
@@ -44,21 +47,83 @@ class AgentReplyError(RuntimeError):
     """An agent's reply could not be used, even after a repair attempt."""
 
 
+def reply_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """The model's JSON Schema with every field required and the clutter removed.
+
+    Asking for every field, even as an empty list, is easier for small models to follow than
+    optional fields, and makes a missing section visible.
+    """
+
+    def tidy(node: Any) -> Any:
+        if isinstance(node, list):
+            return [tidy(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        properties = node.get("properties")
+        cleaned = {k: tidy(v) for k, v in node.items() if k not in ("title", "default", "properties")}
+        if properties is not None:
+            # "located" is for code to fill in, not for a model to claim.
+            cleaned["properties"] = {name: tidy(v) for name, v in properties.items() if name != "located"}
+            cleaned["required"] = list(cleaned["properties"])
+        return cleaned
+
+    return tidy(model.model_json_schema())
+
+
 def parse_reply(raw: str, model: type[T]) -> T:
-    """Read the JSON object from a reply, tolerating code fences and reasoning blocks."""
+    """Read the JSON object from a reply, tolerating code fences and reasoning blocks.
+
+    A reply that was cut off is an error, never a shorter answer. A few malformed list items are
+    dropped so that they do not cost the rest of the reply.
+    """
     text = re.sub(r"<think>.*?</think>", "", str(raw), flags=re.DOTALL)
+    return _validate(_first_object(text), model)
+
+
+def _first_object(text: str) -> dict[str, Any]:
     decoder = json.JSONDecoder()
-    problem = "no JSON object found"
-    start = text.find("{")
-    while start >= 0:
+    for match in re.finditer(r"[\[{]", text):
+        start = match.start()
         try:
             data, _ = decoder.raw_decode(text, start)
-            return model.model_validate(data)
+        except json.JSONDecodeError as error:
+            if re.match(r'\{\s*"', text[start:]) or re.match(r"\[\s*\{", text[start:]):
+                raise AgentReplyError(f"the JSON is incomplete or invalid ({error.msg})") from error
+            continue  # A stray bracket in ordinary prose.
+        if isinstance(data, dict):
+            return data
+        if any(isinstance(item, dict) for item in data):
+            raise AgentReplyError("the reply is a list, but one JSON object was asked for")
+    raise AgentReplyError("no JSON object found")
+
+
+def _validate(data: dict[str, Any], model: type[T]) -> T:
+    if data and not data.keys() & model.model_fields.keys():
+        raise AgentReplyError(f"none of the expected fields is present ({', '.join(model.model_fields)})")
+    data = copy.deepcopy(data)
+    dropped = 0
+    while True:
+        try:
+            result = model.model_validate(data)
+            break
         except ValidationError as error:
             problem = "; ".join(f"{'.'.join(map(str, e['loc'])) or 'root'}: {e['msg']}" for e in error.errors()[:5])
-            # The outermost object is the reply; its nested objects are not.
-            break
-        except json.JSONDecodeError as error:
-            problem = f"invalid JSON: {error.msg}"
-            start = text.find("{", start + 1)
-    raise AgentReplyError(problem)
+            if not _drop_item(data, error.errors()[0]["loc"]):
+                raise AgentReplyError(problem) from error
+            dropped += 1
+    if dropped:
+        log.warning("Dropped %d malformed item(s) from a %s reply", dropped, model.__name__)
+    return result
+
+
+def _drop_item(data: Any, location: tuple[int | str, ...]) -> bool:
+    """Remove the innermost list item an error is in, unless that would empty the list."""
+    depth = max((i for i, key in enumerate(location) if isinstance(key, int)), default=None)
+    if depth is None:
+        return False
+    for key in location[:depth]:
+        data = data[key]
+    if len(data) < 2:
+        return False
+    del data[location[depth]]
+    return True

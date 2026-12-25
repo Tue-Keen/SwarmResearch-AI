@@ -14,7 +14,7 @@ from tests.fakes import PAPER_QUOTE, FakeWeb
 from tools.academic_search import AcademicSearch, Crossref, OpenAlex, SemanticScholar
 from tools.citation_manager import SourceRegistry, quote_in_text
 from tools.collector import Collector, relevant_excerpt
-from tools.http_client import FetchError
+from tools.http_client import FetchError, HttpClient
 from tools.safety import UnsafeUrlError, check_url, sanitise_content, wrap_untrusted
 from tools.web_search import PROVIDERS, build_search_provider
 from tools.webpage_extractor import WebpageExtractor, parse_html
@@ -347,3 +347,99 @@ def test_open_access_papers_are_read_in_full(make_http, make_settings):
 def test_a_paper_whose_pdf_fails_stays_an_abstract(make_http, make_settings):
     paper = collect_paper(make_http, make_settings, httpx.Response(403))
     assert paper.content_status == ContentStatus.ABSTRACT and "403" in paper.retrieval_error
+
+
+# --- Regressions --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Policymakers are paying more attention to AI safety in 2025.",
+        "Congress voted to override all state privacy rules in 2024.",
+        "Hackers leak 10 million passwords every day.",
+        "The report found this drug cured 100 patients.",
+        "You are now leaving the CDC website.",
+        "Agents reported the claim was approved.",
+        "Attention to detail matters for assistants.",
+    ],
+)
+def test_reporting_on_ai_and_security_is_not_injection(text):
+    assert sanitise_content(text) == (text, [])
+
+
+def test_special_digits_keep_their_meaning():
+    assert sanitise_content("5\u00d710\u2076 and 3\u00bd, ef\ufb01cient")[0] == "5\u00d710\u2076 and 3\u00bd, efficient"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.Response(302, headers={"location": "https://[oops/"}),
+        httpx.Response(
+            200, stream=httpx.ByteStream(b"not gzip"), headers={"content-type": "text/html", "content-encoding": "gzip"}
+        ),
+        httpx.Response(
+            200,
+            text="<script type='application/ld+json'>" + "[" * 100_000 + "</script>",
+            headers={"content-type": "text/html"},
+        ),
+    ],
+    ids=["bad-redirect", "bad-gzip", "deep-json"],
+)
+def test_no_page_can_end_a_run(make_http, make_settings, reply):
+    bad = [
+        ("Broken", "https://[bad/x", "s"),
+        ("Long", f"https://{'a' * 64}.com/", "s"),
+        ("Odd", "https://odd.example/", "s"),
+    ]
+
+    def transport(request):
+        if request.url.host == "api.tavily.com":
+            rows = [{"title": t, "url": u, "content": c} for t, u, c in bad]
+            return httpx.Response(200, json={"results": rows})
+        return httpx.Response(404) if request.url.path == "/robots.txt" else reply
+
+    http = make_http(transport, retries=0)
+    collector = Collector(
+        SourceRegistry(9),
+        build_search_provider(make_settings(), http),
+        AcademicSearch([]),
+        WebpageExtractor(http),
+        "q",
+        [],
+    )
+    found = collector.collect([Subtask(question="q")], 1, 5)
+    assert all(s.content_status == ContentStatus.SNIPPET for s in found) and len(found) >= 1
+
+
+def test_the_checked_address_is_the_one_connected_to(monkeypatch):
+    seen = {}
+
+    def handle(self, request):
+        seen.update(host=request.url.host, header=request.headers["host"], sni=request.extensions["sni_hostname"])
+        return httpx.Response(200, headers={"content-type": "text/html"}, content=b"x")
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+    HttpClient(resolver=lambda h: ["93.184.216.34"]).fetch_public("https://public.example/a")
+    assert seen == {"host": "93.184.216.34", "header": "public.example", "sni": "public.example"}
+
+
+@pytest.mark.parametrize("address", ["64:ff9b::7f00:1", "::127.0.0.1", "fec0::1", "2002:7f00:1::"])
+def test_ipv6_tunnels_are_blocked(address):
+    with pytest.raises(UnsafeUrlError):
+        check_url("https://x.example/", lambda host: [address])
+
+
+def test_pages_inside_a_form_are_read():
+    page = parse_html(f"<form id='aspnetForm'><input value='x'><p>{LONG}</p></form>", "https://doi.org/10.1234/AbC")
+    assert "ordinary article" in page.text and page.doi == "10.1234/abc"
+
+
+def test_model_names_reach_the_server_unchanged(make_settings):
+    named = make_settings(openai_base_url="http://localhost:1234/v1", openai_model="openai/gpt-oss-20b")
+    assert named.litellm_model == "openai/openai/gpt-oss-20b"
+    assert make_settings(openai_model="openai/gpt-x").litellm_model == "openai/gpt-x"

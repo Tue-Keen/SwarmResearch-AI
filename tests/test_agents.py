@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from swarms import Agent
 
@@ -15,16 +17,18 @@ from agents import (
     report_writer,
     researcher,
 )
-from agents.base import AgentReplyError, parse_reply
+from agents.base import AgentReplyError, parse_reply, reply_schema
 from models.claim import Claim, ClaimCategory, Evidence, VerificationStatus
 from models.report import AuditResult, EpistemicLabel, QualityReview, ReportDraft, ResearchResult
 from models.research import (
     DEPTH_PROFILES,
     Calculation,
     ClaimDraft,
+    Conflict,
     CoordinatorReview,
     DataPoint,
     Depth,
+    PrimaryFindings,
     ResearchPlan,
 )
 from orchestration.agent_manager import AgentManager, GuardedLLM
@@ -52,7 +56,7 @@ def test_each_agent_is_a_configured_swarms_agent(spec, make_settings):
     agent = AgentManager(settings, RunGuard(settings, state), state).create(spec)
     assert isinstance(agent, Agent) and isinstance(agent.llm, GuardedLLM)
     assert agent.agent_name == spec.name and agent.max_loops == 1
-    assert "Never add facts" in agent.system_prompt and spec.output.__name__ in agent.system_prompt
+    assert "Never add facts" in agent.system_prompt and next(iter(spec.output.model_fields)) in agent.system_prompt
     assert not agent.tools
     # Swarms leaves certificate checks off unless told otherwise.
     assert agent.llm.ssl_verify is True
@@ -109,7 +113,7 @@ def draft(text, source_id="S1", quote="The bridge carried 900 trams a day.", **f
 def test_claims_keep_only_real_quotes(registry):
     registry.add(make_source(content="The bridge carried 900 trams a day."))
     claims: list[Claim] = []
-    added, rejected = researcher.merge_claims(
+    added, rejected, _ = researcher.merge_claims(
         claims,
         [
             draft("The bridge carried 900 trams daily"),
@@ -280,3 +284,138 @@ def test_a_critical_issue_blocks_approval():
     review = QualityReview(**fakes.scores(95, [{"severity": "critical", "description": "Wrong"}]))
     assert not quality_reviewer.is_approved(95, review, 85)
     assert quality_reviewer.is_approved(85, QualityReview(**fakes.scores(85)), 85)
+
+
+# --- Regressions --------------------------------------------------------------------------------
+
+
+def test_a_cut_off_reply_is_an_error_not_an_empty_answer():
+    whole = json.dumps(fakes.primary("", 1))
+    assert len(parse_reply(whole, PrimaryFindings).claims) == 3
+    for raw in (whole[:-60], whole[:200], json.dumps([{"claims": []}]), '{"results": [1]}'):
+        with pytest.raises(AgentReplyError):
+            parse_reply(raw, PrimaryFindings)
+
+
+def test_one_bad_item_does_not_cost_the_rest():
+    claims = [
+        {"text": "good", "category": "economic", "evidence": [{"source_id": "S1", "quote": "q", "stance": None}]},
+        {"evidence": []},
+    ]
+    findings = parse_reply(json.dumps({"claims": claims}), PrimaryFindings)
+    assert [c.text for c in findings.claims] == ["good"]
+    assert findings.claims[0].category == ClaimCategory.GENERAL
+    with pytest.raises(AgentReplyError):
+        parse_reply(json.dumps({"claims": claims[1:]}), PrimaryFindings)
+
+
+def test_schema_asks_for_every_field_except_the_ones_code_sets():
+    schema = reply_schema(PrimaryFindings)
+    assert set(schema["required"]) == set(PrimaryFindings.model_fields)
+    assert '"located"' not in json.dumps(schema)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        (
+            "Commuting by bicycle increased between the two surveys",
+            "Commuting by bicycle decreased between the two surveys",
+        ),
+        ("Vitamin D lowers the risk of early death", "Vitamin C lowers the risk of early death"),
+        ("The US has higher rates than the UK", "The UK has higher rates than the US"),
+    ],
+)
+def test_opposite_claims_are_never_merged(a, b):
+    assert not researcher.same_claim(a, b)
+
+
+def test_important_claims_replace_unimportant_ones_when_the_list_is_full(registry):
+    claims: list[Claim] = []
+    researcher.merge_claims(claims, [draft(f"Minor {i}", importance="low") for i in range(3)], "a", registry, 3)
+    claims[2].checked = True
+    added, _, left_out = researcher.merge_claims(claims, [draft("Major", importance="high")], "a", registry, 3)
+    assert [c.text for c in added] == ["Major"] and left_out == 1
+    assert len(claims) == 3 and len({c.id for c in claims}) == 3 and claims[1].text == "Minor 2"
+
+
+def test_two_values_without_a_period_stay_separate(registry):
+    registry.add(make_source(content="The share was 30% in 2019 and 42% in 2023."))
+    quote = "The share was 30% in 2019 and 42% in 2023"
+    points = [point("D1", 30, quote, period="", unit="%"), point("D2", 42, quote, period="", unit="%")]
+    kept, ids, _ = data_analyst.check_data_points(points, [], registry)
+    [result] = data_analyst.calculate(
+        [Calculation(label="x", operation="percent_change", inputs=["D1", "D2"])], kept, ids
+    )
+    assert result.result == 40
+
+
+def test_currencies_and_undated_figures_are_not_conflicts():
+    dollars, euros = point("D1", 100, unit="$"), point("D2", 80, source="S2", unit="\u20ac")
+    undated = [point("D3", 100, period=""), point("D4", 50, source="S2", period="")]
+    assert data_analyst.numeric_conflicts([dollars, euros, *undated]) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "unit", "quote", "accepted"),
+    [
+        (5_000_000, "tonnes", "Output was 5 tonnes in 2020", False),
+        (5, "million tonnes", "Output was 5 million tonnes in 2020", True),
+        (2.5, "million crates", "Exports reached 2,500,000 crates", True),
+        (3, "%", "Unemployment rose to 3", False),
+    ],
+)
+def test_scale_must_be_stated(registry, value, unit, quote, accepted):
+    text = "Output was 5 tonnes in 2020. Output was 5 million tonnes in 2020. Exports reached 2,500,000 crates. Unemployment rose to 35%."
+    registry.add(make_source(content=text))
+    kept, _, _ = data_analyst.check_data_points([point("D1", value, quote, unit=unit)], [], registry)
+    assert bool(kept) is accepted
+
+
+@pytest.mark.parametrize(
+    ("source", "written"),
+    [
+        ("2,500,000 people", "2.5 million"),
+        ("2.5 million people", "2,500,000"),
+        ("2,487,312 people", "2.5 million"),
+        ("a rate of 42.5%", "43%"),
+        ("a rate of 0.456", "0.46"),
+        ("Forty-two percent agreed", "42%"),
+        ("nothing", "10,000 steps"),
+    ],
+)
+def test_faithful_numbers_are_not_flagged(result, source, written):
+    result.sources[0].content = source
+    result.request = result.request.model_copy(update={"question": "Is walking 10,000 steps useful?"})
+    _, audit = report_writer.audit_draft(make_draft(executive_summary=f"It was {written} [S1]."), result)
+    assert audit.unsupported_numbers == []
+
+
+def test_wrong_numbers_are_still_flagged(result):
+    result.sources[0].content = "2.5 million people, a rate of 42.5%"
+    text = "It was 3.5 million, 44% and 250,000 [S1]."
+    _, audit = report_writer.audit_draft(make_draft(executive_summary=text, title="Up 999%"), result)
+    assert audit.unsupported_numbers == ["999", "3.5 million", "44", "250,000"]
+
+
+def test_finding_labels_with_odd_claim_ids(result):
+    findings = [
+        {"statement": "A [S1]", "label": "verified_fact", "claim_ids": ["[C1]"]},
+        {"statement": "B [S1]", "label": "verified_fact", "claim_ids": ["C1", "C404"]},
+    ]
+    clean, _ = report_writer.audit_draft(make_draft(key_findings=findings), result)
+    assert [f.label for f in clean.key_findings] == [EpistemicLabel.VERIFIED_FACT, EpistemicLabel.UNCERTAIN]
+
+
+def test_invented_conflicts_are_dropped(result, registry):
+    conflicts = [
+        Conflict(description="A WHO study of 48,211 people disagrees", source_ids=["S1"]),
+        Conflict(description="The sources define the share differently (S9)", source_ids=["S1"]),
+    ]
+    [kept] = critical_analyst.check_conflicts(conflicts, registry, report_writer.known_numbers(result))
+    assert kept.description.startswith("The sources define") and "S9" not in kept.description
+
+
+def test_sources_without_text_are_not_offered_to_the_writer(result):
+    result.sources.append(make_source("https://x.org/none", title="Bare metadata", id="S2"))
+    assert "Bare metadata" not in report_writer.research_record(result)

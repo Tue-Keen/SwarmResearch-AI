@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 
@@ -267,3 +268,59 @@ def test_runs_do_not_share_anything(make_service, request_, model):
     assert "A different subject" not in str(one)
     assert "How many commuters" not in "".join(str(p["messages"]) for _, p in model.calls[len(model.calls) // 2 :])
     assert [s.id for s in one.sources] == [s.id for s in two.sources]
+
+
+def test_a_cut_off_fact_check_is_asked_for_again(make_service, request_, model):
+    model.replies["Fact Checking Agent"] = lambda p, n: (
+        json.dumps(fakes.fact_check(p, n))[:-60] if n == 1 else fakes.fact_check(p, n)
+    )
+    _, result = finish(make_service(), request_)
+    assert model.count("Fact Checking Agent") == 2
+    assert result.claims[0].status == S.VERIFIED
+
+
+def test_a_failed_recheck_does_not_undo_verdicts(make_service, request_, model):
+    issue = {"severity": "major", "responsible": "fact_checker", "description": "Doubtful"}
+    model.replies["Final Quality Reviewer"] = lambda p, n: fakes.scores(60 if n == 1 else 90, [issue])
+    model.replies["Fact Checking Agent"] = lambda p, n: fakes.fact_check(p, n) if n == 1 else RuntimeError("timeout")
+    _, result = finish(make_service(), request_)
+    assert result.claims[0].status == S.VERIFIED
+
+
+def test_there_is_room_for_new_evidence_when_sources_are_few(make_service, request_, model, web):
+    url = "https://www.apnews.com/extra"
+    page = "The ministry opened 14 new cycle routes across Norland."
+    web.pages[url] = fakes._page("Extra", f"<p>{page}</p>", "2024-03-01")
+    issue = {"responsible": "primary", "description": "Nothing on routes", "search_queries": ["norland routes"]}
+
+    def review(prompt, number):
+        web.hits = [("Extra", url, "")]
+        return fakes.scores(60, [issue]) if number == 1 else fakes.scores(90)
+
+    model.replies["Final Quality Reviewer"] = review
+    small = request_.model_copy(update={"max_sources": 4})
+    _, result = finish(make_service(max_revision_loops=1), small)
+    assert any(s.url == url for s in result.sources) and len(result.sources) == 4
+    assert model.count("Primary Research Agent") == 2
+
+
+def test_cancelling_during_the_review_is_recorded_as_cancelled(make_service, request_, model):
+    service = make_service()
+
+    def review(prompt, number):
+        service.cancel(service.repository.list_runs()[0].id)
+        return "not json"
+
+    model.replies["Final Quality Reviewer"] = review
+    run, result = finish(service, request_)
+    assert run.status == RunStatus.CANCELLED and result.versions
+
+
+def test_closing_the_application_stops_its_runs(make_service, request_, model):
+    model.delay = 0.3
+    service = make_service(max_concurrent_runs=1)
+    ids = [service.start(request_), service.start(request_)]
+    time.sleep(0.2)
+    service.close()
+    assert {service.repository.summary(i).status for i in ids} == {RunStatus.CANCELLED}
+    assert len(model.calls) <= 2

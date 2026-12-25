@@ -6,6 +6,7 @@ Sources enter it when a tool retrieves them. Agents can only refer to registry i
 
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 import unicodedata
@@ -14,10 +15,17 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from models.claim import Claim, Evidence
 from models.source import ContentStatus, Source
-from tools.safety import sanitise_content
+from tools.safety import REMOVED, sanitise_content
 
 CITATION = re.compile(r"\[(S\d+(?:\s*[,;]\s*S\d+)*)\]")
 _ID = re.compile(r"S\d+")
+# Any bracket or parenthesis holding only source ids, claim ids and joining words.
+_LOOSE = re.compile(
+    r"[\[(]\s*((?:(?:sources?|claims?|see|and|also|[SCD]\d+)\b|[\s,;&+\u2013-])*?\bS\d+\b"
+    r"(?:(?:sources?|claims?|see|and|also|[SCD]\d+)\b|[\s,;&+\u2013-])*)[\])]",
+    re.IGNORECASE,
+)
+_RANGE = re.compile(r"S(\d+)\s*[-\u2013]\s*S?(\d+)", re.IGNORECASE)
 _TRACKING = re.compile(r"^(utm_|fbclid|gclid|mc_|ref$|ref_src$|igshid)", re.I)
 MIN_QUOTE_CHARS = 15
 _RANK = {ContentStatus.NONE: 0, ContentStatus.SNIPPET: 1, ContentStatus.ABSTRACT: 2, ContentStatus.FULL_TEXT: 3}
@@ -28,7 +36,9 @@ _TWO_PART_SUFFIX = re.compile(r"\.(co|com|org|net|ac|gov|edu|or|ne|go)\.[a-z]{2}
 def canonical_url(url: str) -> str:
     parts = urlsplit(url.strip())
     host = (parts.hostname or "").removeprefix("www.")
-    query = urlencode(sorted((k, v) for k, v in parse_qsl(parts.query) if not _TRACKING.match(k)))
+    query = urlencode(
+        sorted((k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not _TRACKING.match(k))
+    )
     return f"{host}{parts.path.rstrip('/')}" + (f"?{query}" if query else "")
 
 
@@ -43,6 +53,7 @@ def _normalise(text: str) -> str:
     text = re.sub(r"[\u2018\u2019\u201b`]", "'", text)
     text = re.sub(r"[\u201c\u201d]", '"', text)
     text = re.sub(r"[\u2010-\u2015\u2212]", "-", text)
+    text = re.sub(r"\s+(?=[,.;:!?)\]])|(?<=[(\[])\s+", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -55,10 +66,11 @@ def quote_in_text(quote: str, text: str) -> bool:
         return False
     position = 0
     for piece in pieces:
-        found = haystack.find(piece, position)
-        if found < 0:
+        # Whole words and numbers only: "rose to 3" is not in "rose to 35" or "rose to 3.5".
+        found = re.compile(rf"(?<!\w){re.escape(piece)}(?!\w|[.,]\d)").search(haystack, position)
+        if not found:
             return False
-        position = found + len(piece)
+        position = found.end()
     return True
 
 
@@ -76,12 +88,24 @@ class SourceRegistry:
         keys = [f"url:{canonical_url(source.url)}"]
         if source.doi:
             keys.append(f"doi:{source.doi}")
-        title = re.sub(r"\W+", " ", source.title.lower()).strip()
-        if len(title) > 25:
-            # The same paper from two databases, or one article on two addresses of a site.
-            scope = "paper" if source.source_type == "academic" else site_of(source.url)
-            keys.append(f"title:{scope}:{title}")
+        if source.source_type == "academic":
+            # The same paper from two databases. "Title - PubMed" is still "Title".
+            title = re.sub(r"\s+[-|\u2013\u2014]\s+[^-|\u2013\u2014]{2,40}$", "", source.title)
+            title = re.sub(r"\W+", " ", title.lower()).strip()
+            if len(title) > 25 and REMOVED not in source.title:
+                keys.append(f"title:{title}")
+        elif len(source.content) > 400:
+            # One article on two addresses. A shared title alone is not enough: "Monthly report".
+            keys.append(f"text:{hashlib.sha256(_normalise(source.content[:4000]).encode()).hexdigest()}")
         return keys
+
+    def _find(self, source: Source, keys: list[str]) -> str | None:
+        for key in keys:
+            found = self._keys.get(key)
+            other = self._sources[found].doi if found else None
+            if found and not (source.doi and other and source.doi != other):
+                return found
+        return None
 
     def is_known(self, url: str) -> bool:
         with self._lock:
@@ -96,17 +120,19 @@ class SourceRegistry:
         source.author = sanitise_content(source.author)[0] if source.author else None
         keys = self._keys_for(source)
         with self._lock:
-            existing_id = next((self._keys[k] for k in keys if k in self._keys), None)
+            existing_id = self._find(source, keys)
             if existing_id:
                 stored = self._sources[existing_id]
                 self._merge(stored, source)
-                self._keys.update(dict.fromkeys(keys, existing_id))
+                for key in keys:
+                    self._keys.setdefault(key, existing_id)
                 return stored, False
             if len(self._sources) >= min(limit or self.limit, self.limit):
                 return None, False
             source.id = f"S{len(self._sources) + 1}"
             self._sources[source.id] = source
-            self._keys.update(dict.fromkeys(keys, source.id))
+            for key in keys:
+                self._keys.setdefault(key, source.id)
             return source, True
 
     @staticmethod
@@ -145,14 +171,11 @@ class SourceRegistry:
         return kept, rejected
 
     def independent_origins(self, evidence: Iterable[Evidence]) -> set[str]:
-        """Distinct origins: a paper counts by its DOI or title, anything else by its site."""
+        """Distinct origins: a paper with a DOI counts as itself, anything else by its site."""
         origins = set()
         for item in evidence:
             if source := self.get(item.source_id):
-                if source.source_type == "academic":
-                    origins.add(source.doi or source.title.lower())
-                else:
-                    origins.add(site_of(source.url))
+                origins.add(source.doi or site_of(source.url))
         return origins
 
 
@@ -161,9 +184,27 @@ def cited_ids(text: str) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
+def normalise_citations(text: str) -> str:
+    """Rewrite the citation styles models use, such as (S1) or [S1 and S2], as [S1, S2]."""
+
+    def expand(match: re.Match) -> str:
+        first, last = int(match.group(1)), int(match.group(2))
+        if not first < last <= first + 30:
+            return f"S{first}, S{last}"
+        return ", ".join(f"S{i}" for i in range(first, last + 1))
+
+    def rewrite(match: re.Match) -> str:
+        ids = [i.upper() for i in re.findall(r"S\d+", _RANGE.sub(expand, match.group(1)), re.IGNORECASE)]
+        return f"[{', '.join(dict.fromkeys(ids))}]"
+
+    text = re.sub(r"\[(S\d+)\]\(https?:[^)]*\)", r"[\1]", text, flags=re.IGNORECASE)
+    return _LOOSE.sub(rewrite, text)
+
+
 def remove_unknown_citations(text: str, known: set[str]) -> tuple[str, list[str]]:
     """Strip citations to ids that are not in the registry, and any URLs the model typed."""
     unknown: list[str] = []
+    text = normalise_citations(text)
 
     def fix(match: re.Match) -> str:
         ids = _ID.findall(match.group(1))
@@ -177,6 +218,7 @@ def remove_unknown_citations(text: str, known: set[str]) -> tuple[str, list[str]
         unknown.append(url)
         text = text.replace(url, "")
     text = re.sub(r"[ \t]+([.,;:])", r"\1", text)
+    text = re.sub(r"(?<=\S)  +", " ", text)
     return text, list(dict.fromkeys(unknown))
 
 

@@ -10,6 +10,7 @@ import logging
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 from models.research import Subtask
 from models.source import ContentStatus, Source, SourceType
@@ -19,7 +20,7 @@ from tools.http_client import FetchError
 from tools.safety import wrap_untrusted
 from tools.source_evaluator import classify, evaluate, keywords
 from tools.web_search import SearchHit, SearchProvider
-from tools.webpage_extractor import WebpageExtractor
+from tools.webpage_extractor import PageContent, WebpageExtractor
 
 log = logging.getLogger("swarmresearch.collector")
 
@@ -119,11 +120,21 @@ class Collector:
                 paper.found_by = f"academic search: {query}"
             return list(papers[: limit * 2])
         try:
-            return list(self.web.search(query, limit)) if self.web else []
+            return [hit for hit in self.web.search(query, limit) if _is_web_address(hit.url)] if self.web else []
         except (FetchError, AttributeError, KeyError, TypeError, ValueError) as error:
             reason = error if isinstance(error, FetchError) else "unexpected response"
             self.on_warning(f"{self.web.name} search failed: {reason}")
             return []
+
+    def _read(self, url: str) -> PageContent:
+        """Extract a page. No page, however broken, may end the run."""
+        try:
+            return self.extractor.extract(url)
+        except FetchError:
+            raise
+        except Exception as error:
+            log.warning("Unexpected %s while reading %s", type(error).__name__, url)
+            raise FetchError(f"The page could not be processed ({type(error).__name__})") from error
 
     def _load(self, item: SearchHit | Source) -> Source | None:
         if isinstance(item, Source):
@@ -140,7 +151,7 @@ class Collector:
             found_by="web search",
         )
         try:
-            page = self.extractor.extract(item.url)
+            page = self._read(item.url)
         except FetchError as error:
             log.info("Could not read %s: %s", item.url, error)
             source.retrieval_error = str(error)
@@ -151,6 +162,7 @@ class Collector:
         source.url = page.url
         source.source_type, source.is_primary = classify(page.url)
         source.title = page.title or item.title
+        source.doi = page.doi
         source.publisher = page.publisher
         source.author = page.author
         source.published_at = page.published_at or item.published_at
@@ -164,7 +176,7 @@ class Collector:
         if not paper.full_text_url or self.registry.is_known(paper.url):
             return paper
         try:
-            page = self.extractor.extract(paper.full_text_url)
+            page = self._read(paper.full_text_url)
         except FetchError as error:
             log.info("No full text for %s: %s", paper.url, error)
             paper.retrieval_error = f"full text not read: {error}"
@@ -176,6 +188,14 @@ class Collector:
         paper.content_status = ContentStatus.FULL_TEXT
         paper.injection_flags = page.injection_flags
         return paper
+
+
+def _is_web_address(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        return parts.scheme in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        return False
 
 
 def relevant_excerpt(text: str, question: str, limit: int) -> str:

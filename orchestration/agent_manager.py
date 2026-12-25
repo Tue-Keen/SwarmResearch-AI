@@ -25,7 +25,7 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 from swarms import Agent, ConcurrentWorkflow, SequentialWorkflow
 from swarms.utils.litellm_wrapper import LiteLLM
 
-from agents.base import AgentReplyError, AgentSpec, parse_reply
+from agents.base import AgentReplyError, AgentSpec, parse_reply, reply_schema
 from config.logging import redact
 from config.settings import Settings
 from orchestration.model_errors import advice
@@ -97,7 +97,7 @@ def build_llm(settings: Settings, guard: RunGuard, spec: AgentSpec) -> GuardedLL
             "type": "json_schema",
             "json_schema": {
                 "name": spec.output.__name__,
-                "schema": spec.output.model_json_schema(),
+                "schema": reply_schema(spec.output),
                 "strict": False,
             },
         }

@@ -120,6 +120,7 @@ class ResearchService:
         self._pool = ThreadPoolExecutor(settings.max_concurrent_runs, thread_name_prefix="research")
         self._queued: set[str] = set()
         self._lock = threading.Lock()
+        self._closing = threading.Event()
         self._closed = threading.Event()
         threading.Thread(target=self._keep_alive, daemon=True, name="heartbeat").start()
 
@@ -174,7 +175,9 @@ class ResearchService:
         workflow = None
         outcome = {"status": RunStatus.COMPLETED, "stage": Stage.DONE}
         try:
-            guard = RunGuard(self.settings, state, cancelled=lambda: repo.cancel_requested(run_id))
+            guard = RunGuard(
+                self.settings, state, cancelled=lambda: self._closing.is_set() or repo.cancel_requested(run_id)
+            )
             guard.check()
             manager = AgentManager(
                 self.settings,
@@ -223,8 +226,10 @@ class ResearchService:
         return self.repository.request_cancel(run_id)
 
     def close(self) -> None:
+        """Stop runs at their next step and record them as cancelled. Queued runs stop at once."""
+        self._closing.set()
+        self._pool.shutdown(wait=True)
         self._closed.set()
-        self._pool.shutdown(wait=True, cancel_futures=True)
         self.http.close()
 
     def report(self, run_id: str, version: int | None = None) -> ReportVersion:

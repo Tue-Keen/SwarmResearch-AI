@@ -10,6 +10,7 @@ from email.utils import parsedate_to_datetime
 from functools import partial
 from typing import Any
 from urllib.parse import urljoin, urlsplit
+from urllib.request import getproxies
 
 import httpx
 
@@ -31,6 +32,26 @@ class FetchError(RuntimeError):
         self.status = status
 
 
+class PinnedTransport(httpx.HTTPTransport):
+    """Connects to the address that was checked, instead of looking the name up a second time.
+
+    Without this, a hostile DNS server could give a public address to the check and an internal
+    one to the connection. TLS still verifies the certificate against the real host name.
+    """
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        address = request.extensions.get("checked_address")
+        if address:
+            request = httpx.Request(
+                request.method,
+                request.url.copy_with(host=address),
+                headers=request.headers,
+                stream=request.stream,
+                extensions={**request.extensions, "sni_hostname": request.url.host},
+            )
+        return super().handle_request(request)
+
+
 class HttpClient:
     def __init__(
         self,
@@ -47,6 +68,10 @@ class HttpClient:
         self._client = httpx.Client(
             timeout=timeout, headers={"User-Agent": agent}, transport=transport, follow_redirects=False
         )
+        # Behind a proxy, the proxy does the connecting, so there is nothing to pin.
+        self._pages = self._client
+        if transport is None and not getproxies().keys() & {"http", "https", "all"}:
+            self._pages = httpx.Client(timeout=timeout, headers={"User-Agent": agent}, transport=PinnedTransport())
         self._retries = retries
         self._max_bytes = max_bytes
         self._pdf_max_bytes = pdf_max_bytes
@@ -55,6 +80,7 @@ class HttpClient:
 
     def close(self) -> None:
         self._client.close()
+        self._pages.close()
 
     def request_json(self, method: str, url: str, **kwargs: Any) -> Any:
         """Call a configured API and return its JSON."""
@@ -71,16 +97,19 @@ class HttpClient:
         internal address.
         """
         for _ in range(max_redirects + 1):
-            check_url(url, self._resolver)
-            response = self._with_retries(partial(self._read_limited, url), url)
+            address = check_url(url, self._resolver)[0]
+            response = self._with_retries(partial(self._read_limited, url, address), url)
             if response.is_redirect:
-                url = urljoin(url, response.headers.get("location", ""))
+                try:
+                    url = urljoin(url, response.headers.get("location", ""))
+                except ValueError as error:
+                    raise FetchError("The page redirected to an invalid address") from error
                 continue
             return url, response.headers.get("content-type", "").lower(), response.content
         raise FetchError("Too many redirects")
 
-    def _read_limited(self, url: str) -> httpx.Response:
-        with self._client.stream("GET", url) as response:
+    def _read_limited(self, url: str, address: str) -> httpx.Response:
+        with self._pages.stream("GET", url, extensions={"checked_address": address}) as response:
             is_pdf = "pdf" in response.headers.get("content-type", "").lower()
             limit = self._pdf_max_bytes if is_pdf else self._max_bytes
             body = bytearray()
@@ -106,6 +135,8 @@ class HttpClient:
                 problem = FetchError(f"Could not reach {host}: {type(error).__name__}")
             except httpx.InvalidURL as error:
                 raise FetchError("Invalid URL") from error
+            except httpx.RequestError as error:
+                raise FetchError(f"{host} sent an unreadable response") from error
             else:
                 if response.status_code < 400:
                     return response

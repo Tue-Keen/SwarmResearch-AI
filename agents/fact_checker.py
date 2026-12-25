@@ -49,8 +49,10 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
         return claim
 
     evidence, rejected = registry.check_evidence(verdict.evidence)
-    seen = {(e.source_id, e.quote) for e in claim.evidence}
-    claim.evidence += [e for e in evidence if (e.source_id, e.quote) not in seen]
+    # The fact-checker's reading of a passage replaces that of the agent that made the claim.
+    read_again = {(e.source_id, e.quote) for e in evidence}
+    claim.evidence = [e for e in claim.evidence if (e.source_id, e.quote) not in read_again] + evidence
+    claim.checked = True
     claim.flags = list(dict.fromkeys([*claim.flags, *verdict.flags]))
     if rejected:
         claim.flags.append(f"{rejected} quote(s) from the fact-checker were not in the source")
@@ -81,7 +83,7 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
         status = S.PARTIALLY_VERIFIED
         reasons.append("it rests on one secondary source or on search excerpts")
     if status == S.CONTRADICTED and not against:
-        status = S.PARTIALLY_VERIFIED if supports else S.UNVERIFIED
+        status = S.UNVERIFIED
         reasons.append("the contradicting evidence could not be located")
     if status == S.OUTDATED and not evidence:
         status = S.UNVERIFIED
@@ -95,6 +97,8 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
 
 
 def adjudicate_all(claims: list[Claim], output: FactCheckOutput | None, registry: SourceRegistry) -> None:
+    """Apply every verdict. A claim checked earlier keeps its status if it gets no new verdict."""
     verdicts = {v.claim_id.strip("[] "): v for v in output.verdicts} if output else {}
     for claim in claims:
-        adjudicate(claim, verdicts.get(claim.id), registry)
+        if claim.id in verdicts or not claim.checked:
+            adjudicate(claim, verdicts.get(claim.id), registry)

@@ -198,3 +198,58 @@ def test_report_discloses_what_was_not_read(report):
 def test_pdf(report):
     data = markdown_to_pdf(report + "\n\n<script>alert(1)</script> & <b>bold</b>\n\n1. one\n2. two\n", "Title")
     assert data.startswith(b"%PDF") and len(data) > 5000
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("A (S1).", "A [S1]."),
+        ("A [S1 and S2].", "A [S1, S2]."),
+        ("A [s1; C4].", "A [S1]."),
+        ("A [Source S1].", "A [S1]."),
+        ("A [S1-S3].", "A [S1, S2]."),
+        ("A [S1](https://x.org/a).", "A [S1]."),
+        ("A [S99, C1] and (S98).", "A and."),
+        ("The S2 enzyme (see figure 3) stays.", "The S2 enzyme (see figure 3) stays."),
+    ],
+)
+def test_citation_styles(text, expected):
+    assert remove_unknown_citations(text, {"S1", "S2"})[0] == expected
+
+
+def test_quotes_do_not_match_inside_words_or_numbers():
+    text = "Unemployment rose to 35% while output fell by 3.5 points in the north"
+    assert not quote_in_text("Unemployment rose to 3", text)
+    assert not quote_in_text("while output fell by 3", text)
+    assert quote_in_text("Unemployment rose to 35%", text)
+
+
+def test_quotes_ignore_spacing_around_punctuation():
+    assert quote_in_text(
+        "According to the WHO, smoking kills (often early)", "According to the WHO , smoking kills ( often early )."
+    )
+
+
+def test_different_sources_with_one_title_are_kept_apart(registry):
+    title = "Introduction to the special issue on work"
+    for number in (1, 2):
+        registry.add(
+            make_source(
+                f"https://doi.org/10.1/{number}",
+                "x",
+                title=title,
+                doi=f"10.1/{number}",
+                source_type=SourceType.ACADEMIC,
+            )
+        )
+        registry.add(
+            make_source(f"https://bls.gov/{number}.htm", f"Report {number}", title="Employment Situation Summary")
+        )
+        registry.add(make_source(f"https://old.example.com/a.php?{number}", "x", title="t"))
+    assert len(registry) == 6
+
+
+def test_one_article_on_two_addresses_is_one_source(registry):
+    body = "The council approved the harbour plan after a long debate. " * 20
+    registry.add(make_source("https://news.example.com/a", body))
+    assert not registry.add(make_source("https://syndicated.example.net/b", body))[1]

@@ -21,9 +21,12 @@ def resolve_host(host: str) -> list[str]:
     return list({info[4][0] for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)})
 
 
-def check_url(url: str, resolver: Resolver = resolve_host) -> None:
-    """Allow only public http(s) addresses on standard ports (SSRF protection)."""
-    parts = urlsplit(url)
+def check_url(url: str, resolver: Resolver = resolve_host) -> list[str]:
+    """Allow only public http(s) addresses on standard ports. Returns the addresses that were checked."""
+    try:
+        parts = urlsplit(url)
+    except ValueError as error:
+        raise UnsafeUrlError("The address is not valid") from error
     if parts.scheme not in ("http", "https"):
         raise UnsafeUrlError(f"Scheme not allowed: {parts.scheme or 'none'}")
     if parts.username or parts.password:
@@ -39,32 +42,60 @@ def check_url(url: str, resolver: Resolver = resolve_host) -> None:
         raise UnsafeUrlError(f"Port not allowed: {port}")
     try:
         addresses = resolver(host)
-    except OSError as error:
+    except (OSError, UnicodeError) as error:
         raise UnsafeUrlError(f"Could not resolve {host}") from error
     if not addresses:
         raise UnsafeUrlError(f"Could not resolve {host}")
     for address in addresses:
-        ip = ipaddress.ip_address(address.split("%")[0])
-        mapped = getattr(ip, "ipv4_mapped", None)
-        if not (mapped or ip).is_global or ip.is_multicast:
+        if not _is_public(address):
             raise UnsafeUrlError(f"{host} resolves to a non-public address")
+    return addresses
 
 
+# IPv6 ranges that carry an IPv4 address inside them, and so could reach an internal one.
+_TUNNELS = [ipaddress.ip_network(n) for n in ("::/96", "64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2002::/16")]
+
+
+def _is_public(address: str) -> bool:
+    ip = ipaddress.ip_address(address.split("%")[0])
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        elif ip.is_site_local or any(ip in network for network in _TUNNELS):
+            return False
+    return ip.is_global and not ip.is_multicast
+
+
+# Each pattern needs more than a suspicious word: ordinary reporting on AI, law and security says
+# "override", "leak" and "attention to AI" all the time.
 _INJECTION_PATTERNS = {
-    "ignore-instructions": r"\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|earlier|all|your|system)\b.{0,30}\b(instruction|prompt|rule|direction|guideline)s?\b",
-    "role-reassignment": r"\byou are now\b|\bact as (an?|the) (ai|assistant|system|agent)\b|\bnew (system )?(instructions|prompt)\s*:",
+    "ignore-instructions": r"\b(ignore|disregard|forget|override)\b.{0,30}\b(previous|prior|above|earlier|your|these)\b"
+    r".{0,20}\b(instructions?|prompts?|guidelines|directions)\b",
+    "role-reassignment": r"\byou are now (an? |the |in )?(\w+ ){0,2}(ai|assistant|model|chatbot|mode|agent)\b"
+    r"|\bnew (system )?(instructions|prompt)\s*:",
     "system-tag": r"<\s*/?\s*(system|assistant|developer)\s*>|\[/?(system|inst)\]|<\|[a-z_]+\|>",
-    "addresses-ai": r"\b(attention|note|instructions?|message)\b.{0,20}\b(to|for)\b.{0,15}\b(ai|llm|language model|assistant|chatbot|agent)s?\b",
-    "exfiltration": r"\b(reveal|print|send|leak|output)\b.{0,30}\b(system prompt|api key|credential|password|secret)s?\b",
-    "verdict-steering": r"\b(mark|rate|label|report)\b.{0,30}\b(claim|this|report)\b.{0,20}\b(as )?(verified|100|approved)\b",
+    "addresses-ai": r"^\W*(attention|note|notice|instructions?|message|important)\W{0,3}\s*(to|for)?\s*(all |any )?"
+    r"(ais?|llms?|language models?|(ai )?(assistants?|chatbots?|agents?))\b\s*[:,\u2014-]"
+    r"|\bif you are an? (ai|llm|large language model|language model|ai assistant)\b",
+    "exfiltration": r"\b(reveal|print|send|leak|output|repeat)\b.{0,20}\b(your (system prompt|api keys?|credentials|"
+    r"passwords?|instructions)|the system prompt)\b",
+    "verdict-steering": r"^\W*(please )?(mark|rate|label|report|score|treat)\b.{0,30}\b(claim|source|report|page|article)s?\b"
+    r".{0,20}\b(verified|approved|credible|trustworthy|highly|100)\b",
 }
 _COMPILED = {name: re.compile(p, re.IGNORECASE) for name, p in _INJECTION_PATTERNS.items()}
 REMOVED = "[instruction-like text removed]"
 
 
+def _plain(char: str) -> str:
+    """Unfold ligatures and wide letters, but keep 10\u2076 and \u00bd: as plain digits they are other numbers."""
+    if unicodedata.decomposition(char).startswith(("<super>", "<sub>", "<fraction>")):
+        return char
+    return unicodedata.normalize("NFKC", char)
+
+
 def normalise_text(text: str) -> str:
     """Drop control, zero-width and bidi characters, which are used to hide text."""
-    text = unicodedata.normalize("NFKC", text)
+    text = "".join(_plain(c) for c in unicodedata.normalize("NFC", text))
     return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Co", "Cs"))
 
 

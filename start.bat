@@ -3,13 +3,20 @@ rem Starts the SwarmResearch AI dashboard on Windows. The first start installs e
 setlocal
 cd /d "%~dp0"
 
-if not exist .env (
+if exist .env goto :configured
+echo There is no settings file yet. Which model will you use?
+echo   L = LM Studio on this computer, with free academic search
+echo   O = Something else: opens the settings file for you to fill in
+choice /c LO /n /m "Press L or O: "
+if errorlevel 2 (
     copy .env.example .env >nul
-    echo Created .env. Fill in your settings there, save it, then run this again.
+    echo Created .env. Fill it in, save it, then run this again.
     notepad .env
     exit /b 1
 )
+copy .env.lmstudio.example .env >nul
 
+:configured
 if not exist .venv\Scripts\python.exe (
     echo Creating a Python environment...
     py -3 -m venv .venv 2>nul || python -m venv .venv || goto :failed

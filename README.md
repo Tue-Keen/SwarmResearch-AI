@@ -94,7 +94,8 @@ OPENAI_BASE_URL=http://localhost:11434/v1
 OPENAI_MODEL=the name shown by "ollama list"
 ```
 
-For LM Studio, use `http://localhost:1234/v1` and set `LLM_RESPONSE_FORMAT=json_schema`.
+For LM Studio, copy [.env.lmstudio.example](.env.lmstudio.example) to `.env` instead. In LM Studio, load the
+model named there with the context length given there, and start the local server.
 
 A local server that answers one request at a time makes parallel agents wait their turn, so raise
 `LLM_TIMEOUT_SECONDS` (3600 is reasonable), and set `MAX_RUN_SECONDS=0` on a slow computer.
@@ -118,7 +119,7 @@ streamlit run app/main.py        # dashboard at http://localhost:8501
 uvicorn api.main:app             # API at http://localhost:8000, docs at /docs
 ```
 
-On Windows you can double-click `start.bat` instead: it installs everything the first time, then opens
+On Windows you can double-click `start.bat` instead: it sets up the settings file, installs everything the first time, then opens
 the dashboard.
 
 You can run either or both; they share the database. Or use Docker for both:

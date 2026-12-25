@@ -17,7 +17,8 @@ SPEC = AgentSpec(
 Work on the subtasks marked [primary]. State each finding as a single checkable claim with exact
 supporting quotes, preferring original and official sources. Cover every source that bears on the
 question: give at least one claim from each, above all from sources that point the other way or
-limit the answer. Leave out facts that do not help answer the question, such as how a
+limit the answer. When several sources agree on a finding, state it once and quote each of
+them. Leave out facts that do not help answer the question, such as how a
 tool or method works. A study that found no effect is a finding. Under "unanswered", list what the
 sources leave open. Summarise the useful sources briefly, and mark a source outdated if
 newer information in the pack replaces it.

@@ -64,7 +64,12 @@ def classify(url: str) -> tuple[SourceType, bool]:
 
 
 def keywords(text: str) -> set[str]:
-    return {w for w in re.findall(r"[^\W_]{3,}", text.lower()) if w not in _STOP}
+    return set(search_terms(text))
+
+
+def search_terms(text: str) -> list[str]:
+    """The meaningful words of a text, once each, in the order they appear."""
+    return list(dict.fromkeys(w for w in re.findall(r"[^\W_]{3,}", text.lower()) if w not in _STOP))
 
 
 def year_of(value: str | None) -> int | None:

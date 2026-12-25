@@ -40,6 +40,7 @@ from reports.renderer import render_markdown
 from tools.citation_manager import SourceRegistry, remove_unknown_citations
 from tools.collector import Collector, evidence_pack
 from tools.numbers import values_in
+from tools.source_evaluator import search_terms
 
 log = logging.getLogger("swarmresearch.workflow")
 
@@ -156,7 +157,10 @@ class ResearchWorkflow:
         if not self._done("gather"):
             self.state.stage(Stage.GATHERING)
             # Room is held back for follow-up research and independent verification.
-            self._collect(self.result.plan.subtasks, self._limit(0.65))
+            # The question itself is searched too, in case the planned queries miss the point.
+            words = " ".join(search_terms(f"{self.request.topic} {self.request.question}"))
+            asked = Subtask(agent="academic", question=self.request.question, search_queries=[words])
+            self._collect([asked, *self.result.plan.subtasks], self._limit(0.65))
             if not self._readable(self.registry.all()):
                 detail = " ".join(self.state.progress.warnings[-3:])
                 raise ResearchFailed(f"No readable sources were found, so no report was written. {detail}".strip())
@@ -291,12 +295,31 @@ class ResearchWorkflow:
         if claims:
             # Search for the claims themselves, so checking does not rest on the original sources.
             queries = [
-                Subtask(agent="data", question=c.text, search_queries=[c.text[:200]])
-                for c in claims[: self.profile.verification_queries]
+                Subtask(agent="data", question=c.text, search_queries=[self._check_query(c)])
+                for c in self._one_per_source(claims)[: self.profile.verification_queries]
             ]
             self._collect(queries, self._limit(0.85), verification=True)
         self._check_claims(self.result.claims, with_critic=True)
         self._finish("verify")
+
+    def _check_query(self, claim: Claim) -> str:
+        """The topic, then the claim's own words: a whole sentence finds nothing in most databases."""
+        topic = search_terms(self.request.topic)[:4]
+        asked = search_terms(self.request.question)
+        own = search_terms(claim.text)
+        # Words shared with the question come first, because the search may drop the last ones.
+        rest = [w for w in own if w in asked] + [w for w in own if w not in asked]
+        return " ".join([*topic, *(w for w in rest if w not in topic)][:7])
+
+    @staticmethod
+    def _one_per_source(claims: list[Claim]) -> list[Claim]:
+        """The same claims, starting with one from each source, so one paper cannot use up the checks."""
+        first, rest, seen = [], [], set()
+        for claim in claims:
+            origin = claim.evidence[0].source_id if claim.evidence else claim.id
+            (rest if origin in seen else first).append(claim)
+            seen.add(origin)
+        return first + rest
 
     def _check_claims(self, claims: list[Claim], with_critic: bool) -> None:
         specs = [fact_checker.SPEC] if claims else []

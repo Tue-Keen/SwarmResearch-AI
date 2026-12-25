@@ -133,3 +133,14 @@ def test_a_paper_and_its_listing_are_not_two_sources(registry):
     for page in ("a", "b"):
         registry.add(make_source(f"https://www.stanford.edu/{page}", TEXT, title=f"Page {page}", **paper))
     assert check(registry, S.VERIFIED, ["S2", "S3"], ClaimCategory.HEALTH).status == S.PARTIALLY_VERIFIED
+
+
+def test_a_preprint_and_its_published_version_are_one_origin(registry):
+    """Europe PMC lists both, under different DOIs and titles."""
+    team = "Burel J, Trost O, Demeyere M et al."
+    for number, author in enumerate([team, team, "Jean Burel, Olivier Trost, Mats Demeyere", "Luu NK, Severance S"]):
+        registry.add(make_source(f"https://doi.org/10.1/{number}", TEXT, doi=f"10.1/{number}", author=author))
+    evidence = [Evidence(source_id=s.id, quote=TEXT) for s in registry.all()]
+    assert len(registry.independent_origins(evidence[:2])) == 1
+    assert len(registry.independent_origins([evidence[2], evidence[0]])) == 1
+    assert len(registry.independent_origins(evidence)) == 2

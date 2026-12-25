@@ -255,7 +255,9 @@ def test_europe_pmc(make_http, make_settings):
     assert (paper.title, paper.content) == ("Spacing and memory", "Results Recall rose.")
     assert paper.url == "https://europepmc.org/article/MED/123" and paper.author == "Alpha A, Beta B, Gamma C et al."
     assert paper.full_text_url == "https://open.example/a.pdf" and "Retracted" in paper.credibility_notes[0]
-    assert seen[0].url.params["query"] == "(long term memory test) AND HAS_ABSTRACT:Y"
+    queries = [r.url.params["query"] for r in seen]
+    assert queries[0] == "TITLE_ABS:(long AND term AND memory AND test) AND HAS_ABSTRACT:Y"
+    assert queries[1:] == ["TITLE_ABS:(long AND term) AND HAS_ABSTRACT:Y"]  # too few found, so it asks for less
 
 
 def test_crossref(make_http, make_settings):

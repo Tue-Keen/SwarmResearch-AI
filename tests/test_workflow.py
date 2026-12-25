@@ -14,6 +14,7 @@ from models.research import AgentState, Depth, RunStatus, Stage
 from models.source import ContentStatus
 from services.research_service import NotResumable
 from tests import fakes
+from tools.source_evaluator import search_terms
 
 
 def finish(service, request):
@@ -371,3 +372,11 @@ def test_a_waiting_run_is_cancelled_at_once(make_service, request_, model):
     assert service.cancel(second)
     assert service.repository.summary(second).status == RunStatus.CANCELLED
     service.cancel(first)
+
+
+def test_claims_are_checked_with_short_searches_from_different_sources(make_service, request_, model, web):
+    finish(make_service(), request_)
+    searches = [r.url.params["search"] for r in web.requests if r.url.host == "api.openalex.org"]
+    topic = search_terms(request_.topic)
+    assert searches[0].split()[: len(topic)] == topic
+    assert all(len(s) < 120 for s in searches)

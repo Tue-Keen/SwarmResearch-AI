@@ -24,6 +24,9 @@ from tools.webpage_extractor import PageContent, WebpageExtractor
 
 log = logging.getLogger("swarmresearch.collector")
 
+# These weigh many studies, so they answer a question better than any one of them.
+_REVIEW = re.compile(r"\b(systematic review|meta-?\s?analy|umbrella review)", re.IGNORECASE)
+
 
 class Collector:
     def __init__(
@@ -112,15 +115,17 @@ class Collector:
         return 0 if not self.preferred or kind in self.preferred else 1
 
     def _relevance(self, item: SearchHit | Source) -> int:
-        """0 to 4, by how many of the question's words the title and text mention.
+        """0 to 4, by how many of the question's words the title and text mention, plus 1 for a review.
 
         Coarse, so that among similar results the search engines' own order still counts.
         """
-        wanted = keywords(self.question)
+        # Compared by their first letters, so that "improves" matches "improve".
+        wanted = {w[:6] for w in keywords(self.question)}
         text = item.content if isinstance(item, Source) else item.snippet
         if not wanted:
             return 0
-        return round(4 * len(wanted & keywords(f"{item.title} {text}")) / len(wanted))
+        found = wanted & {w[:6] for w in keywords(f"{item.title} {text}")}
+        return round(4 * len(found) / len(wanted)) + bool(found and _REVIEW.search(item.title))
 
     def _search(self, kind: str, query: str, limit: int) -> list[SearchHit | Source]:
         if kind == "academic":

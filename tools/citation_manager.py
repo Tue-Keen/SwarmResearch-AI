@@ -179,11 +179,24 @@ class SourceRegistry:
         return kept, rejected
 
     def independent_origins(self, evidence: Iterable[Evidence]) -> set[str]:
-        """Distinct origins: a paper with a DOI counts as itself, anything else by its site."""
-        origins = set()
+        """Distinct origins: a paper with a DOI counts as itself, anything else by its site.
+
+        Papers by the same authors count once. They are often the preprint and the published
+        version of one study, which have different DOIs.
+        """
+        origins: set[str] = set()
+        teams: list[set[str]] = []
         for item in evidence:
-            if source := self.get(item.source_id):
-                origins.add(source.doi or site_of(source.url))
+            if not (source := self.get(item.source_id)):
+                continue
+            origin = source.doi or site_of(source.url)
+            if source.doi and origin not in origins:
+                team = set(re.findall(r"[^\W\d_]{3,}", (source.author or "").lower()))
+                if team and any(team <= other or other <= team for other in teams):
+                    continue
+                if team:
+                    teams.append(team)
+            origins.add(origin)
         return origins
 
 

@@ -16,6 +16,7 @@ from bs4 import BeautifulSoup
 from config.settings import Settings
 from models.source import ContentStatus, Source, SourceType
 from tools.http_client import FetchError, HttpClient
+from tools.source_evaluator import search_terms
 
 log = logging.getLogger("swarmresearch.academic")
 
@@ -56,13 +57,25 @@ class EuropePMC(AcademicProvider):
     name = "europe_pmc"
 
     def search(self, query: str, limit: int) -> list[Source]:
-        # Punctuation has a meaning in its query language, so only the words are sent.
-        words = " ".join(re.findall(r"\w+", query))
+        # Every word must appear, so a long query often finds nothing. The last words are the most
+        # specific, and are dropped until something turns up.
+        terms = search_terms(query)[:7]
+        papers: list[Source] = []
+        while terms:
+            seen = {p.url for p in papers}
+            papers += [p for p in self._find(terms, limit) if p.url not in seen]
+            if len(papers) >= limit or len(terms) <= 2:
+                break
+            terms = terms[: max(2, len(terms) - 2)]
+        return papers[:limit]
+
+    def _find(self, terms: list[str], limit: int) -> list[Source]:
         data = self.http.request_json(
             "GET",
             "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
             params={
-                "query": f"({words}) AND HAS_ABSTRACT:Y",
+                # Its default is the full text, where papers on anything mention these words.
+                "query": f"TITLE_ABS:({' AND '.join(terms)}) AND HAS_ABSTRACT:Y",
                 "resultType": "core",
                 "pageSize": limit,
                 "format": "json",

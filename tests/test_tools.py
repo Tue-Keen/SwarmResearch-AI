@@ -13,7 +13,7 @@ from models.source import ContentStatus
 from tests.fakes import PAPER_QUOTE, FakeWeb
 from tools.academic_search import AcademicSearch, Crossref, EuropePMC, OpenAlex, SemanticScholar
 from tools.citation_manager import SourceRegistry, quote_in_text
-from tools.collector import Collector, relevant_excerpt
+from tools.collector import Collector, relevant_excerpt, spell_out
 from tools.http_client import FetchError, HttpClient
 from tools.safety import UnsafeUrlError, check_url, sanitise_content, wrap_untrusted
 from tools.web_search import PROVIDERS, build_search_provider
@@ -576,3 +576,9 @@ def test_a_refused_search_key_is_explained(make_http, make_settings):
     )
     collector.collect([Subtask(agent="primary", question="q")], 1, 3)
     assert "did not accept SEARCH_API_KEY" in warnings[0]
+
+
+def test_initials_count_as_the_words_of_the_topic():
+    topic = "Large language model quantization"
+    assert "language" in spell_out("How low can LLMs go?", topic)
+    assert spell_out("Milling a small helm", topic) == "Milling a small helm"

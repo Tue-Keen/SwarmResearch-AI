@@ -38,7 +38,7 @@ _USER_CONTENT = re.compile(
     r"(^|\.)(medium\.com|substack\.com|reddit\.com|quora\.com|blogspot\.com|wordpress\.com|"
     r"facebook\.com|x\.com|twitter\.com|linkedin\.com|youtube\.com|tiktok\.com)$"
 )
-_PREPRINT = re.compile(r"arxiv|biorxiv|medrxiv|preprint|ssrn|research square|10\.21203/|osf\.io", re.I)
+_PREPRINT = re.compile(r"arxiv|biorxiv|medrxiv|preprint|ssrn|research square|10\.21203/|10\.20944/|osf\.io", re.I)
 _PROMOTIONAL = re.compile(r"\b(sponsored|advertorial|press release|buy now|affiliate links?)\b", re.I)
 _STOP = frozenset(
     (

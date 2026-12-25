@@ -124,7 +124,7 @@ class Collector:
 
         # Compared by their first letters, so that "improves" matches "improve".
         def stems(text: str) -> set[str]:
-            return {w[:6] for w in keywords(text)}
+            return {w[:6] for w in keywords(spell_out(text, self.topic))}
 
         wanted, topic, title = stems(self.question), stems(self.topic), stems(item.title)
         present = title | stems(item.content if isinstance(item, Source) else item.snippet)
@@ -215,6 +215,18 @@ class Collector:
         paper.content_status = ContentStatus.FULL_TEXT
         paper.injection_flags = page.injection_flags
         return paper
+
+
+def spell_out(text: str, topic: str) -> str:
+    """Add the topic's words where a text uses their initials: "LLM" for "large language model"."""
+    words = re.findall(r"[^\W_]+", topic)
+    for size in range(3, len(words) + 1):
+        for start in range(len(words) - size + 1):
+            phrase = words[start : start + size]
+            initials = "".join(w[0] for w in phrase)
+            if re.search(rf"\b{re.escape(initials)}s?\b", text, re.IGNORECASE):
+                text += " " + " ".join(phrase)
+    return text
 
 
 def _is_web_address(url: str) -> bool:

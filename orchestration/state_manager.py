@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from config.metrics import METRICS
 from config.settings import Settings
 from models.claim import Claim, VerificationStatus
 from models.research import AgentState, RunProgress, RunStatus, Stage
@@ -34,9 +35,12 @@ class StateManager:
     happening. There is deliberately no percentage: the amount of remaining work is unknown.
     """
 
-    def __init__(self, on_change: Callable[[RunProgress], None] = lambda p: None):
+    def __init__(self, on_change: Callable[[RunProgress], None] = lambda p: None, run_id: str = ""):
         self.progress = RunProgress()
         self._on_change = on_change
+        # Shown with every log line, because several runs may be active.
+        self._label = f"Run {run_id[:8]}: " if run_id else ""
+        self._fields = {"run_id": run_id} if run_id else {}
         self._lock = threading.RLock()
 
     def update(self, **values) -> None:
@@ -45,7 +49,7 @@ class StateManager:
             self._on_change(self.progress)
 
     def stage(self, stage: Stage) -> None:
-        log.info("Stage: %s", stage)
+        log.info("%sstage %s", self._label, stage, extra=self._fields | {"stage": stage.value})
         now = datetime.now(UTC)
         started = self.progress.started_at or now
         self.update(stage=stage, status=RunStatus.RUNNING, started_at=started, stage_started_at=now)
@@ -57,7 +61,7 @@ class StateManager:
     def warn(self, message: str) -> None:
         with self._lock:
             if message not in self.progress.warnings:
-                log.warning("%s", message)
+                log.warning("%s%s", self._label, message, extra=self._fields)
                 self.update(warnings=[*self.progress.warnings, message])
 
     def sources(self, count: int) -> None:
@@ -141,6 +145,8 @@ class RunGuard:
         with self._lock:
             self.input_tokens += usage.get("input_tokens", 0) or 0
             self.output_tokens += usage.get("output_tokens", 0) or 0
+            METRICS.add("model_tokens_total", usage.get("input_tokens", 0) or 0, kind="input")
+            METRICS.add("model_tokens_total", usage.get("output_tokens", 0) or 0, kind="output")
             values = {
                 "tokens_used": self.input_tokens + self.output_tokens,
                 "cost_usd": round(self.cost_usd, 6),

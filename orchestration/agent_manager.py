@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 import warnings
 from collections.abc import Callable, Sequence
 from typing import Any, TypeVar
@@ -27,6 +28,7 @@ from swarms.utils.litellm_wrapper import LiteLLM
 
 from agents.base import AgentReplyError, AgentSpec, parse_reply, reply_schema
 from config.logging import redact
+from config.metrics import METRICS
 from config.settings import Settings
 from orchestration.model_errors import advice
 from orchestration.state_manager import RunGuard, RunStopped, StateManager
@@ -49,23 +51,27 @@ class GuardedLLM(LiteLLM):
 
     def run(self, *args: Any, **kwargs: Any) -> Any:
         self._guard.before_call(self._name)
-        ok = False
+        ok, started = False, time.monotonic()
         try:
             reply = super().run(*args, **kwargs)
             ok = True
             return reply
         finally:
             self._guard.after_call(self._name, ok)
+            METRICS.add("model_calls_total", agent=self._name, result="ok" if ok else "failed")
+            METRICS.time("model_call_seconds", time.monotonic() - started)
 
     async def arun(self, *args: Any, **kwargs: Any) -> Any:
         self._guard.before_call(self._name)
-        ok = False
+        ok, started = False, time.monotonic()
         try:
             reply = await super().arun(*args, **kwargs)
             ok = True
             return reply
         finally:
             self._guard.after_call(self._name, ok)
+            METRICS.add("model_calls_total", agent=self._name, result="ok" if ok else "failed")
+            METRICS.time("model_call_seconds", time.monotonic() - started)
 
     def _accumulate_usage(self, call_usage: dict | None) -> None:
         super()._accumulate_usage(call_usage)

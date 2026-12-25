@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from agents.base import AgentReplyError, AgentSpec
 from agents.researcher import same_claim
 from config.logging import configure_logging, redact
+from config.metrics import METRICS
 from config.settings import Settings, get_settings
 from database.connection import connect
 from database.repository import Repository, RunSummary
@@ -40,6 +41,10 @@ class NotConfigured(RuntimeError):
 
 class NotResumable(RuntimeError):
     """The run is active or already completed."""
+
+
+class QueueFull(RuntimeError):
+    """MAX_QUEUED_RUNS runs are already waiting."""
 
 
 class ReportNotReady(LookupError):
@@ -126,6 +131,7 @@ class ResearchService:
         self._queued: set[str] = set()
         self._jobs: dict[str, Future] = {}
         self._lock = threading.Lock()
+        self._checking = threading.Lock()
         self._closing = threading.Event()
         self._closed = threading.Event()
         threading.Thread(target=self._keep_alive, daemon=True, name="heartbeat").start()
@@ -146,6 +152,7 @@ class ResearchService:
         """Continue a failed or cancelled run after its last finished step."""
         if problems := self.settings.problems():
             raise NotConfigured(" ".join(problems))
+        self._check_queue()
         saved = self.repository.load_result(run_id)
         with self._lock:
             active = run_id in self._queued
@@ -165,6 +172,14 @@ class ResearchService:
         """Ask the configured model one tiny question, through the same path research uses."""
         if problems := self.settings.problems():
             return ModelCheck(ok=False, message=" ".join(problems), seconds=0)
+        if not self._checking.acquire(blocking=False):
+            return ModelCheck(ok=False, message="A test of the model is already running. Wait for it.", seconds=0)
+        try:
+            return self._check_model()
+        finally:
+            self._checking.release()
+
+    def _check_model(self) -> ModelCheck:
         state = StateManager()
         guard = RunGuard(self.settings, state)
         manager = AgentManager(self.settings, guard, state, llm_factory=self.llm_factory)
@@ -186,9 +201,15 @@ class ResearchService:
             seconds=seconds,
         )
 
+    def _check_queue(self) -> None:
+        waiting = self.repository.count(RunStatus.QUEUED)
+        if self.settings.max_queued_runs and waiting >= self.settings.max_queued_runs:
+            raise QueueFull(f"{waiting} runs are already waiting. Try again when some have finished.")
+
     def _create(self, request: ResearchRequest) -> str:
         if problems := self.settings.problems():
             raise NotConfigured(" ".join(problems))
+        self._check_queue()
         run_id = self.repository.create(request)
         with self._lock:
             self._queued.add(run_id)
@@ -196,7 +217,8 @@ class ResearchService:
 
     def _execute(self, run_id: str, request: ResearchRequest, saved: ResearchResult | None = None) -> None:
         repo = self.repository
-        state = StateManager(lambda progress: repo.save_progress(run_id, progress))
+        state = StateManager(lambda progress: repo.save_progress(run_id, progress), run_id)
+        started = time.monotonic()
         workflow = None
         outcome = {"status": RunStatus.COMPLETED, "stage": Stage.DONE}
         try:
@@ -235,6 +257,25 @@ class ResearchService:
         state.progress = state.progress.model_copy(update=outcome)
         final = workflow.result.final if workflow and workflow.result else None
         repo.finish(run_id, state.progress, final)
+        self._record(run_id, state.progress, time.monotonic() - started)
+
+    @staticmethod
+    def _record(run_id: str, progress: RunProgress, seconds: float) -> None:
+        METRICS.add("runs_total", outcome=progress.status)
+        METRICS.time("run_seconds", seconds, outcome=progress.status)
+        fields = {
+            "run_id": run_id,
+            "outcome": progress.status.value,
+            "seconds": round(seconds, 1),
+            "model_calls": progress.llm_calls,
+            "tokens": progress.tokens_used,
+            "sources": progress.sources_found,
+            "claims_verified": progress.claims_verified,
+            "revisions": progress.revision,
+            "warnings": len(progress.warnings),
+        }
+        details = ", ".join(f"{k}={v}" for k, v in fields.items() if k != "run_id")
+        log.info("Run %s ended: %s", run_id[:8], details, extra=fields)
 
     def _keep_alive(self) -> None:
         """Heartbeats for this process's runs; also notices runs another process abandoned."""
@@ -288,7 +329,7 @@ class ResearchService:
             return data.encode(), "application/json"
         report = self.report(run_id, version)
         if kind == "pdf":
-            return markdown_to_pdf(report.markdown, report.draft.title), "application/pdf"
+            return _pdf(report.markdown, report.draft.title), "application/pdf"
         return report.markdown.encode(), "text/markdown; charset=utf-8"
 
     def compare(self, left_id: str, right_id: str) -> Comparison:
@@ -314,6 +355,12 @@ class ResearchService:
             left_only_claims=left_only,
             right_only_claims=[c.text for c in unmatched],
         )
+
+
+@lru_cache(maxsize=16)
+def _pdf(markdown: str, title: str) -> bytes:
+    """Kept for repeated downloads, because laying out a long report takes seconds."""
+    return markdown_to_pdf(markdown, title)
 
 
 @lru_cache(maxsize=1)

@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     quality_threshold: int = Field(85, ge=0, le=100)
     source_excerpt_chars: int = Field(3500, ge=500, le=20_000)
     max_concurrent_runs: int = Field(2, ge=1, le=10)
+    max_queued_runs: int = Field(20, ge=0, le=1000)
 
     # --- Spending limits, per research run (0 disables a limit) ---
     max_llm_calls_per_run: int = Field(60, ge=1)
@@ -67,7 +68,17 @@ class Settings(BaseSettings):
 
     # --- API and logging ---
     api_auth_token: SecretStr = SecretStr("")
+    # Names the API may be reached by. "*" allows any.
+    api_allowed_hosts: str = "localhost,127.0.0.1,[::1]"
+    # Web pages on these addresses may call the API from a browser. None by default.
+    api_cors_origins: str = ""
+    # Per client address; 0 turns a limit off.
+    api_requests_per_minute: int = Field(300, ge=0)
+    api_costly_requests_per_minute: int = Field(20, ge=0)
+    api_max_body_bytes: int = Field(65_536, ge=1024)
+    dashboard_password: SecretStr = SecretStr("")
     log_level: str = "INFO"
+    log_format: Literal["text", "json"] = "text"
 
     @field_validator("log_level")
     @classmethod
@@ -156,6 +167,7 @@ class Settings(BaseSettings):
             self.openalex_api_key,
             self.semantic_scholar_api_key,
             self.api_auth_token,
+            self.dashboard_password,
         )
         return [s.get_secret_value() for s in secrets if len(s.get_secret_value()) >= 6]
 

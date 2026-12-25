@@ -166,7 +166,8 @@ curl -X POST http://localhost:8000/api/v1/research \
 | `POST /api/v1/research/{id}/cancel` | Stop before the next step |
 | `POST /api/v1/research/{id}/resume` | Continue a failed or cancelled run after its last finished step |
 | `DELETE /api/v1/research/{id}` | Delete a run and all its data |
-| `GET /api/v1/system` | Configuration status |
+| `GET /api/v1/system` | Configuration, and how many runs are active and waiting |
+| `GET /api/v1/metrics` | Counters for monitoring |
 | `POST /api/v1/system/check-model` | Ask the model one tiny question to test the connection |
 
 ## Configuration
@@ -186,6 +187,45 @@ Agents run in parallel, so calls already in progress finish after a token or cos
 Those two limits also rely on your provider reporting token use. Automatic retries of a failed
 request are not counted as extra calls.
 
+## Operation
+
+**Limits.** `MAX_CONCURRENT_RUNS` runs work at once and up to `MAX_QUEUED_RUNS` wait. A waiting run shows how
+many are ahead of it. When the queue is full, or an address sends too many requests, the API answers
+429 with a `Retry-After` header.
+
+**Health.** `GET /health` says that the API answers, `GET /health/ready` that it can also read its database.
+
+**Metrics.** `GET /api/v1/metrics` gives counters in Prometheus' format: requests, runs by outcome, model
+calls with their time and tokens, failures by search provider, pages fetched and revisions. Each process
+counts its own work since it started, so runs started in the dashboard are in the dashboard's log, not here.
+
+**Logs.** Every request and run is logged. `LOG_FORMAT=json` writes one JSON object per line, with the run's
+id and totals as fields.
+
+**Backup.** Works while tueswarm is running. Stop it before restoring; the database that is replaced is kept.
+
+```bash
+python -m database.backup create backup.db
+python -m database.backup restore backup.db
+```
+
+With Docker, the database is on the `research-data` volume:
+
+```bash
+docker compose exec api python -m database.backup create /data/backup.db
+docker compose cp api:/data/backup.db .
+
+docker compose cp backup.db api:/data/restore.db
+docker compose stop
+docker compose run --rm api python -m database.backup restore /data/restore.db
+docker compose up -d
+```
+
+`docker compose down` keeps the volume. `docker compose down --volumes` deletes your research.
+
+**Updates.** A new version upgrades the database by itself when it starts, after saving a copy beside it. A
+damaged database, or one from a newer version, is reported and left untouched.
+
 ## Security
 
 - Web pages are treated as untrusted. Hidden text and instruction-like sentences are removed, the
@@ -196,8 +236,35 @@ request are not counted as extra calls.
 - Keys are read from the environment and redacted from logs and error messages.
 - Swarms turns off TLS certificate checks for model calls by default. This project turns them on.
 - Swarms telemetry is off unless you set `SWARMS_TELEMETRY_ON=true`.
-- The API has no login by default and listens only on your computer. Set `API_AUTH_TOKEN` before
-  exposing it. The dashboard has no login at all, so keep it private.
+- The API answers only to the host names in `API_ALLOWED_HOSTS`, limits how often each address may call
+  it and how much it may send, and lets no other website call it unless listed in `API_CORS_ORIGINS`.
+- Swarms requires LiteLLM 1.76.1, which has known weaknesses in its proxy server. tueswarm never loads
+  that server, and a test checks this.
+
+### Opening it to other people
+
+By default neither service asks for a login, and both listen only on your computer. Before changing that:
+
+1. Set `API_AUTH_TOKEN` and `DASHBOARD_PASSWORD` to long random values. Everyone who has the password
+   sees all research; there are no separate accounts.
+2. Put both behind a reverse proxy that provides HTTPS. Without HTTPS the password can be read on the way.
+3. Set `API_ALLOWED_HOSTS` to the API's public name, plus `localhost` for the health check.
+4. Tell Uvicorn to trust the proxy, by setting the environment variable `FORWARDED_ALLOW_IPS` to its address. Otherwise all
+   visitors look like one address and share one request limit.
+
+For example, with [Caddy](https://caddyserver.com/), which gets the certificates by itself:
+
+```text
+research.example.com {
+    reverse_proxy 127.0.0.1:8501
+}
+api.research.example.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+For anything important, let the proxy ask for a login as well (Caddy's `basic_auth`, or a service such
+as oauth2-proxy or Cloudflare Access). Then visitors who are not signed in never reach the dashboard.
 
 ## Tests
 
@@ -207,7 +274,16 @@ pytest                           # free: no keys, no outside network calls
 pytest -m integration            # one small real run; needs a filled-in .env and costs money
 ```
 
-The end-to-end tests run the real Swarms agents and workflows. Only the network is replaced.
+These run the real Swarms agents and workflows. Only the network is replaced. Two more sets start the
+whole application, with a stand-in for the model and the search engine:
+
+```bash
+playwright install chromium
+pytest -m e2e                    # the API and dashboard as processes, used through a real browser
+python -m tests.docker_smoke     # the Docker setup: health, volume, a killed container, backup
+```
+
+GitHub runs all of them on every change, and checks the dependencies and the image for known weaknesses.
 
 ## Project layout
 
@@ -218,10 +294,10 @@ agents/         Each agent's instructions, and the code that checks its output
 orchestration/  Swarms workflows, run state and spending limits
 tools/          Search, page reading, citations, source scoring, safety
 models/         Data structures
-database/       Storage
+database/       Storage, upgrades and backup
 reports/        Markdown and PDF output
 services/       Runs research for the dashboard and API
-config/         Settings and logging
+config/         Settings, logging and metrics
 tests/
 ```
 

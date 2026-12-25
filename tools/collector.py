@@ -50,6 +50,7 @@ class Collector:
         self.should_stop = should_stop
         self.topic = topic
         self.queries: list[str] = []
+        self._web_refused = False
 
     def collect(
         self,
@@ -144,12 +145,20 @@ class Collector:
             for paper in papers:
                 paper.found_by = f"academic search: {query}"
             return list(papers[: limit * 2])
+        if self.web is None or self._web_refused:
+            return []
         try:
-            return [hit for hit in self.web.search(query, limit) if _is_web_address(hit.url)] if self.web else []
+            return [hit for hit in self.web.search(query, limit) if _is_web_address(hit.url)]
         except (FetchError, AttributeError, KeyError, TypeError, ValueError) as error:
             reason = error if isinstance(error, FetchError) else "unexpected response"
             if isinstance(error, FetchError) and error.status in (401, 403):
                 reason = "it did not accept SEARCH_API_KEY. Check the key in the settings file"
+            if isinstance(error, FetchError) and error.status == 429:
+                # Asking again only prolongs the wait and slows the run.
+                self._web_refused = True
+                reason = "its request limit was reached, so this run continues without more web searches"
+                if self.web.name == "tavily" and not self.web.key:
+                    reason += ". A free key from tavily.com allows more"
             self.on_warning(f"{self.web.name} search failed: {reason}")
             return []
 

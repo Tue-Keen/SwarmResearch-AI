@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from models.research import Depth, ResearchRequest
 from models.source import SourceType
-from services.research_service import NotConfigured, ResearchService
+from services.research_service import NotConfigured, QueueFull, ResearchService
 
 DEPTH_HELP = (
     "Quick: one pass over a few sources. Standard: adds a round to fill gaps. "
@@ -95,7 +95,7 @@ def render(service: ResearchService, go: Callable[..., None]) -> None:
         for problem in error.errors():
             field = str(problem["loc"][0])
             st.error(f"{names.get(field, field)}: {problem['msg'].replace('String', 'It')}.")
-    except NotConfigured as error:
+    except (NotConfigured, QueueFull) as error:
         st.error(str(error))
     else:
         go("run", run_id)

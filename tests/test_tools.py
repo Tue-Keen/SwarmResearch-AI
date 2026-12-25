@@ -582,3 +582,27 @@ def test_initials_count_as_the_words_of_the_topic():
     topic = "Large language model quantization"
     assert "language" in spell_out("How low can LLMs go?", topic)
     assert spell_out("Milling a small helm", topic) == "Milling a small helm"
+
+
+@pytest.mark.parametrize("key", ["", "tvly-test-not-a-real-key"])
+def test_web_search_stops_when_its_limit_is_reached(make_http, make_settings, key):
+    asked, warnings = [], []
+
+    def transport(request):
+        asked.append(request)
+        return httpx.Response(429)
+
+    http = make_http(transport, retries=0)
+    collector = Collector(
+        SourceRegistry(5),
+        build_search_provider(make_settings(search_api_key=key), http),
+        AcademicSearch([]),
+        WebpageExtractor(http),
+        "q",
+        [],
+        on_warning=warnings.append,
+    )
+    for query in ("one", "two"):
+        collector.collect([Subtask(agent="primary", question="q", search_queries=[query])], 1, 3)
+    assert len(asked) == len(warnings) == 1
+    assert "limit was reached" in warnings[0] and ("free key" in warnings[0]) == (not key)

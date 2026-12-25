@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timedelta
 
 from pydantic import BaseModel
-from sqlalchemy import delete, exists, or_, select, update
+from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from database.connection import AgentOutputRow, ClaimRow, ReportRow, RunRow, SourceRow, now
@@ -35,6 +35,8 @@ class RunSummary(BaseModel):
     quality_score: int | None
     approved: bool
     cancelling: bool
+    # How many runs were waiting before this one. Only set while it waits.
+    runs_ahead: int | None = None
     progress: RunProgress
 
 
@@ -68,7 +70,18 @@ class Repository:
 
     def summary(self, run_id: str) -> RunSummary:
         with self._sessions() as db:
-            return _summary(self._run(db, run_id))
+            row = self._run(db, run_id)
+            summary = _summary(row)
+            if row.status == RunStatus.QUEUED:
+                earlier = select(func.count()).where(
+                    RunRow.status == RunStatus.QUEUED, RunRow.created_at < row.created_at
+                )
+                summary.runs_ahead = db.scalar(earlier)
+            return summary
+
+    def count(self, status: RunStatus) -> int:
+        with self._sessions() as db:
+            return db.scalar(select(func.count()).where(RunRow.status == status)) or 0
 
     def list_runs(
         self, limit: int = 50, offset: int = 0, search: str = "", reports_only: bool = False

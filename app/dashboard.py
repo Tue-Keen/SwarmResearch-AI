@@ -6,9 +6,10 @@ import streamlit as st
 
 from app.components import comparison, monitor, research_form, results
 from app.components.common import STATUS_TEXT, status_text, when
+from app.components.login import allowed
 from database.repository import RunNotFound, RunSummary
 from models.research import RunStatus
-from services.research_service import NotConfigured, NotResumable, ResearchService, get_service
+from services.research_service import NotConfigured, NotResumable, QueueFull, ResearchService, get_service
 
 
 def go(view: str, run_id: str | None = None) -> None:
@@ -24,6 +25,8 @@ PAGE = 20
 def render() -> None:
     st.set_page_config(page_title="tueswarm", page_icon=":material/travel_explore:", layout="wide")
     service = get_service()
+    if not allowed(service.settings):
+        return
     view = st.query_params.get("view", "home")
     run_id = st.query_params.get("run")
     with st.sidebar:
@@ -137,7 +140,7 @@ def _next_steps(service: ResearchService, run: RunSummary) -> None:
             if st.button("Resume", icon=":material/resume:", type="primary", help=help_text):
                 try:
                     service.resume(run.id)
-                except (NotConfigured, NotResumable) as error:
+                except (NotConfigured, NotResumable, QueueFull) as error:
                     st.error(str(error))
                 else:
                     st.rerun()

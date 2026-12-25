@@ -25,9 +25,12 @@ optional-dependencies.dev = { file = ["requirements-dev.txt"] }
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-ra -m 'not integration'"
+addopts = "-ra -m 'not integration and not e2e'"
 filterwarnings = ["ignore:Pydantic serializer warnings:UserWarning"]
-markers = ["integration: uses real APIs and costs money; run with -m integration"]
+markers = [
+    "integration: uses real APIs and costs money; run with -m integration",
+    "e2e: starts the real API and dashboard; run with -m e2e",
+]
 
 [tool.ruff]
 line-length = 120

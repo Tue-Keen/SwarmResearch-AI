@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+from datetime import UTC, datetime
 
 from config.settings import Settings
 
@@ -29,11 +31,37 @@ class RedactingFormatter(logging.Formatter):
         return redact(super().format(record), self._secrets)
 
 
+class JsonFormatter(RedactingFormatter):
+    """One JSON object per line, including the fields given as ``extra``."""
+
+    _standard = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName"}
+
+    def __init__(self, secrets: list[str]):
+        super().__init__("%(message)s", secrets)
+
+    def format(self, record: logging.LogRecord) -> str:
+        entry = {
+            "time": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        entry |= {k: v for k, v in vars(record).items() if k not in self._standard}
+        if record.exc_info:
+            entry["error"] = self.formatException(record.exc_info)
+        # Each value is redacted on its own, so that the line stays valid JSON.
+        return json.dumps(
+            {k: redact(v, self._secrets) if isinstance(v, str) else v for k, v in entry.items()}, default=str
+        )
+
+
 def configure_logging(settings: Settings) -> None:
     handler = logging.StreamHandler()
-    handler.setFormatter(
-        RedactingFormatter("%(asctime)s %(levelname)-8s %(name)s: %(message)s", settings.secret_values())
-    )
+    if settings.log_format == "json":
+        handler.setFormatter(JsonFormatter(settings.secret_values()))
+    else:
+        layout = "%(asctime)s %(levelname)-8s %(name)s: %(message)s"
+        handler.setFormatter(RedactingFormatter(layout, settings.secret_values()))
     root = logging.getLogger("tueswarm")
     root.handlers = [handler]
     root.setLevel(settings.log_level)

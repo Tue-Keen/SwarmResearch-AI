@@ -15,6 +15,7 @@ from urllib.request import getproxies
 import httpx
 
 from config.logging import redact
+from config.metrics import METRICS
 from tools.safety import Resolver, check_url, resolve_host
 
 log = logging.getLogger("tueswarm.http")
@@ -84,16 +85,31 @@ class HttpClient:
 
     def request_json(self, method: str, url: str, **kwargs: Any) -> Any:
         """Call a configured API and return its JSON."""
-        response = self._with_retries(lambda: self._client.request(method, url, **kwargs), url)
+        # These addresses come from the settings, so there are only a few of them.
+        provider = urlsplit(url).hostname
+        try:
+            response = self._with_retries(lambda: self._client.request(method, url, **kwargs), url)
+        except FetchError as error:
+            METRICS.add("provider_requests_total", provider=provider, result=error.status or "unreachable")
+            raise
+        METRICS.add("provider_requests_total", provider=provider, result="ok")
         try:
             return response.json()
         except ValueError as error:
             raise FetchError(f"{urlsplit(url).hostname} returned invalid JSON") from error
 
     def fetch_public(self, url: str, max_redirects: int = 5) -> tuple[str, str, bytes]:
-        """Fetch an untrusted URL. Returns (final URL, content type, body).
+        """Fetch an untrusted URL. Returns (final URL, content type, body)."""
+        try:
+            page = self._fetch_public(url, max_redirects)
+        except FetchError as error:
+            METRICS.add("pages_fetched_total", result=error.status or "failed")
+            raise
+        METRICS.add("pages_fetched_total", result="ok")
+        return page
 
-        Each redirect hop is checked again, so a public page cannot bounce the fetcher to an
+    def _fetch_public(self, url: str, max_redirects: int) -> tuple[str, str, bytes]:
+        """Each redirect hop is checked again, so a public page cannot bounce the fetcher to an
         internal address.
         """
         for _ in range(max_redirects + 1):

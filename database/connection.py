@@ -10,6 +10,8 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from database.migrations import prepare
+
 
 def now() -> datetime:
     """UTC without tzinfo: SQLite does not store time zones."""
@@ -95,6 +97,9 @@ def connect(url: str) -> sessionmaker:
         options["connect_args"] = {"check_same_thread": False, "timeout": 30}
         if parsed.database in (None, "", ":memory:"):
             options["poolclass"] = StaticPool
+    in_file = sqlite and "poolclass" not in options
+    if in_file:
+        prepare(parsed.database, Base.metadata)
     engine: Engine = create_engine(url, **options)
     if sqlite:
 
@@ -102,9 +107,8 @@ def connect(url: str) -> sessionmaker:
         def _pragmas(connection, _record) -> None:
             cursor = connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
-            # Lets the dashboard and API read while a run writes.
-            cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
 
-    Base.metadata.create_all(engine)
+    if not in_file:
+        Base.metadata.create_all(engine)
     return sessionmaker(engine, expire_on_commit=False)

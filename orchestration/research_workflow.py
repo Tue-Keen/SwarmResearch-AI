@@ -19,6 +19,7 @@ from agents import (
     researcher,
 )
 from agents.base import AgentReplyError
+from config.metrics import METRICS
 from config.settings import Settings
 from models.claim import Claim
 from models.report import AuditResult, QualityReview, ReportDraft, ReportVersion, ResearchResult, ReviewIssue
@@ -376,6 +377,7 @@ class ResearchWorkflow:
             if attempt:
                 self.state.update(revision=attempt)
                 self.state.stage(Stage.REVISING)
+                METRICS.add("revisions_total")
                 self._fix_evidence(issues, self.settings.max_revision_loops - attempt + 1)
             self.state.stage(Stage.WRITING_AND_REVIEW)
             try:

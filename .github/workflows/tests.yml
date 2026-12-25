@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly, because weaknesses are found in code that has not changed
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
@@ -30,3 +33,54 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest --cov --cov-report=term
+
+  end-to-end:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: playwright install --with-deps chromium
+      - run: pytest -m e2e
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m tests.docker_smoke
+      # Fails only for serious weaknesses that an update would fix. LiteLLM is reported by the
+      # dependencies job instead, because Swarms allows only one version of it.
+      - name: Scan the image
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock
+          ghcr.io/aquasecurity/trivy:latest image --scanners vuln --ignore-unfixed
+          --severity HIGH,CRITICAL --skip-dirs "**/litellm-*.dist-info" --exit-code 1 --no-progress tueswarm
+
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pip-audit -r requirements.txt
+      - run: pip freeze --exclude litellm > /tmp/installed.txt
+      # CVE-2026-137940 has no fixed Pillow yet. It is in ImageMath, which nothing here uses.
+      - run: pip-audit --no-deps --disable-pip -r /tmp/installed.txt --ignore-vuln CVE-2026-137940
+      # Swarms requires exactly this LiteLLM version. Its known weaknesses are in the proxy server,
+      # which is never loaded here (tests/test_security.py checks that), so this only informs.
+      - run: pip freeze | grep -i "^litellm==" | pip-audit --no-deps --disable-pip -r /dev/stdin
+        continue-on-error: true

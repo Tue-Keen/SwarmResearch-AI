@@ -53,7 +53,10 @@ def render_live(service: ResearchService, run_id: str) -> None:
     if run.cancelling:
         st.info("The run will stop when the current model call returns.")
     elif run.status == RunStatus.QUEUED:
-        st.caption("It starts as soon as a place is free. Other runs may be ahead of it.")
+        ahead = {0: "It is next", 1: "One run is ahead of it"}.get(
+            run.runs_ahead, f"{run.runs_ahead} runs are ahead of it"
+        )
+        st.caption(f"Waiting for a free place. {ahead}.")
     else:
         st.caption(
             f"Running for {duration_since(progress.started_at)} · this step for "

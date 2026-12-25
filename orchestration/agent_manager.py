@@ -34,7 +34,7 @@ from orchestration.state_manager import RunGuard, RunStopped, StateManager
 # LiteLLM's response classes trip a harmless Pydantic warning on every call.
 warnings.filterwarnings("ignore", message="Pydantic serializer warnings", category=UserWarning)
 
-log = logging.getLogger("swarmresearch.agents")
+log = logging.getLogger("tueswarm.agents")
 T = TypeVar("T", bound=BaseModel)
 OnOutput = Callable[[str, str], None]
 

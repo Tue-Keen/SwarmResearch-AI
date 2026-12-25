@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "swarmresearch-ai"
+name = "tueswarm"
 version = "1.0.0"
 description = "Multi-agent research and fact-checking platform built on the Swarms framework"
 readme = "README.md"

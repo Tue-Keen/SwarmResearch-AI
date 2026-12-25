@@ -1,4 +1,4 @@
-# SwarmResearch AI
+# tueswarm
 
 A team of eight AI agents that researches a question, checks its own claims against the sources it
 read, and writes a cited report. It is built on the [Swarms](https://github.com/kyegomez/swarms)
@@ -69,8 +69,8 @@ Report findings are labelled verified fact, interpretation, uncertain or unsuppo
 You need Python 3.11 or newer, access to a model, and at least one search source.
 
 ```bash
-git clone https://github.com/Tue-Keen/SwarmResearch-AI.git
-cd SwarmResearch-AI
+git clone https://github.com/Tue-Keen/tueswarm.git
+cd tueswarm
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt

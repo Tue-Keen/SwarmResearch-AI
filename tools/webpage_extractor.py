@@ -20,7 +20,7 @@ from tools.safety import UnsafeUrlError, sanitise_content
 # pypdf logs every oddity in a malformed file.
 logging.getLogger("pypdf").setLevel(logging.ERROR)
 
-ROBOTS_AGENT = "SwarmResearchAI"
+ROBOTS_AGENT = "tueswarm"
 MIN_TEXT = 200
 _HIDDEN = re.compile(
     r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|opacity\s*:\s*0(?![.\d])", re.I

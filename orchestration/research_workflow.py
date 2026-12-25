@@ -42,7 +42,7 @@ from tools.collector import Collector, evidence_pack
 from tools.numbers import values_in
 from tools.source_evaluator import search_terms
 
-log = logging.getLogger("swarmresearch.workflow")
+log = logging.getLogger("tueswarm.workflow")
 
 RESEARCH_AGENTS = {
     "primary": researcher.SPEC,

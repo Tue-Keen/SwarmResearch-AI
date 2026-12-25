@@ -22,7 +22,7 @@ PAGE = 20
 
 
 def render() -> None:
-    st.set_page_config(page_title="SwarmResearch AI", page_icon=":material/travel_explore:", layout="wide")
+    st.set_page_config(page_title="tueswarm", page_icon=":material/travel_explore:", layout="wide")
     service = get_service()
     view = st.query_params.get("view", "home")
     run_id = st.query_params.get("run")
@@ -64,7 +64,7 @@ def _system_status(service: ResearchService) -> None:
 
 
 def _home(service: ResearchService) -> None:
-    st.title("SwarmResearch AI")
+    st.title("tueswarm")
     st.write(
         "A team of AI agents plans the research, reads sources, checks each claim against them, "
         "and writes a cited report."

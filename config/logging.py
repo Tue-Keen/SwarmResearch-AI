@@ -34,7 +34,7 @@ def configure_logging(settings: Settings) -> None:
     handler.setFormatter(
         RedactingFormatter("%(asctime)s %(levelname)-8s %(name)s: %(message)s", settings.secret_values())
     )
-    root = logging.getLogger("swarmresearch")
+    root = logging.getLogger("tueswarm")
     root.handlers = [handler]
     root.setLevel(settings.log_level)
     root.propagate = False

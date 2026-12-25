@@ -22,7 +22,7 @@ from tools.source_evaluator import REVIEW, classify, evaluate, keywords
 from tools.web_search import SearchHit, SearchProvider
 from tools.webpage_extractor import PageContent, WebpageExtractor
 
-log = logging.getLogger("swarmresearch.collector")
+log = logging.getLogger("tueswarm.collector")
 
 
 class Collector:

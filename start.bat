@@ -1,5 +1,5 @@
 @echo off
-rem Starts the SwarmResearch AI dashboard on Windows. The first start installs everything.
+rem Starts the tueswarm dashboard on Windows. The first start installs everything.
 setlocal
 cd /d "%~dp0"
 

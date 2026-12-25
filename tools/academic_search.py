@@ -18,7 +18,7 @@ from models.source import ContentStatus, Source, SourceType
 from tools.http_client import FetchError, HttpClient
 from tools.source_evaluator import search_terms
 
-log = logging.getLogger("swarmresearch.academic")
+log = logging.getLogger("tueswarm.academic")
 
 
 def _paper(**fields) -> Source:

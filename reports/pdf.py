@@ -19,7 +19,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFError, TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-log = logging.getLogger("swarmresearch.pdf")
+log = logging.getLogger("tueswarm.pdf")
 _INLINE = {"strong": "b", "b": "b", "em": "i", "i": "i"}
 _WIDTHS = {
     ("Claim", "Statement", "Status", "Why", "Evidence"): (0.08, 0.34, 0.15, 0.31, 0.12),
@@ -108,7 +108,7 @@ def markdown_to_pdf(text: str, title: str) -> bytes:
     styles = _styles()
     buffer = io.BytesIO()
     document = SimpleDocTemplate(
-        buffer, pagesize=A4, title=title, author="SwarmResearch AI",
+        buffer, pagesize=A4, title=title, author="tueswarm",
         leftMargin=20 * mm, rightMargin=20 * mm, topMargin=18 * mm, bottomMargin=18 * mm,
     )  # fmt: skip
     story = []

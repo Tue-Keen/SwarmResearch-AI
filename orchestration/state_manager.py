@@ -12,7 +12,7 @@ from config.settings import Settings
 from models.claim import Claim, VerificationStatus
 from models.research import AgentState, RunProgress, RunStatus, Stage
 
-log = logging.getLogger("swarmresearch.state")
+log = logging.getLogger("tueswarm.state")
 
 
 class RunStopped(RuntimeError):

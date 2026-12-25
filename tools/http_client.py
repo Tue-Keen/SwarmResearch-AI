@@ -17,11 +17,11 @@ import httpx
 from config.logging import redact
 from tools.safety import Resolver, check_url, resolve_host
 
-log = logging.getLogger("swarmresearch.http")
+log = logging.getLogger("tueswarm.http")
 
 RETRY_STATUS = {408, 425, 429, 500, 502, 503, 504}
 MAX_WAIT_SECONDS = 30.0
-USER_AGENT = "SwarmResearchAI/1.0 (research assistant; respects robots.txt)"
+USER_AGENT = "tueswarm/1.0 (research assistant; respects robots.txt)"
 
 
 class FetchError(RuntimeError):

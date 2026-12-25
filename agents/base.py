@@ -12,7 +12,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ValidationError
 
 T = TypeVar("T", bound=BaseModel)
-log = logging.getLogger("swarmresearch.agents")
+log = logging.getLogger("tueswarm.agents")
 
 EVIDENCE_RULES = """\
 Rules that always apply:

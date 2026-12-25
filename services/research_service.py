@@ -30,7 +30,7 @@ from tools.http_client import HttpClient
 from tools.web_search import build_search_provider
 from tools.webpage_extractor import WebpageExtractor
 
-log = logging.getLogger("swarmresearch.service")
+log = logging.getLogger("tueswarm.service")
 HEARTBEAT_SECONDS = 15
 
 

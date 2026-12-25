@@ -1,6 +1,6 @@
 x-app: &app
   build: .
-  image: swarmresearch-ai
+  image: tueswarm
   env_file: .env
   environment:
     # Both services share one database file on the volume.

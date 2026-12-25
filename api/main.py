@@ -21,7 +21,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="SwarmResearch AI",
+    title="tueswarm",
     version="1.0.0",
     description="Multi-agent research and fact-checking, orchestrated with Swarms.",
     lifespan=lifespan,

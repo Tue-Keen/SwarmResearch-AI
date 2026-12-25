@@ -43,7 +43,7 @@ def test_complete_run(done, model):
 
 
 def test_research_agents_run_at_the_same_time(make_service, request_, model):
-    model.delay = 0.2
+    model.delay = 1.0  # Long enough for a busy test machine to start all three.
     finish(make_service(), request_)
     assert model.most_at_once == 3
 

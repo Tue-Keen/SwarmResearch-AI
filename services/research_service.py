@@ -17,7 +17,7 @@ from config.settings import Settings, get_settings
 from database.connection import connect
 from database.repository import Repository, RunSummary
 from models.claim import VerificationStatus
-from models.report import ReportVersion
+from models.report import ReportVersion, ResearchResult
 from models.research import ResearchRequest, RunStatus, Stage
 from orchestration.agent_manager import AgentManager, LLMFactory, build_llm
 from orchestration.research_workflow import CollectorFactory, ResearchFailed, ResearchWorkflow
@@ -36,6 +36,10 @@ HEARTBEAT_SECONDS = 15
 
 class NotConfigured(RuntimeError):
     """Settings are missing. The message lists them."""
+
+
+class NotResumable(RuntimeError):
+    """The run is active or already completed."""
 
 
 class ReportNotReady(LookupError):
@@ -130,6 +134,17 @@ class ResearchService:
         self._pool.submit(self._execute, run_id, request)
         return run_id
 
+    def resume(self, run_id: str) -> None:
+        """Continue a failed or cancelled run after its last finished step."""
+        if problems := self.settings.problems():
+            raise NotConfigured(" ".join(problems))
+        saved = self.repository.load_result(run_id)
+        if not self.repository.reopen(run_id):
+            raise NotResumable("Only a failed or cancelled run can be resumed.")
+        with self._lock:
+            self._queued.add(run_id)
+        self._pool.submit(self._execute, run_id, saved.request, saved)
+
     def run_now(self, request: ResearchRequest) -> str:
         """Run in this thread. For scripts and tests."""
         run_id = self._create(request)
@@ -169,7 +184,7 @@ class ResearchService:
             self._queued.add(run_id)
         return run_id
 
-    def _execute(self, run_id: str, request: ResearchRequest) -> None:
+    def _execute(self, run_id: str, request: ResearchRequest, saved: ResearchResult | None = None) -> None:
         repo = self.repository
         state = StateManager(lambda progress: repo.save_progress(run_id, progress))
         workflow = None
@@ -194,7 +209,7 @@ class ResearchService:
                 self.collector_factory,
                 on_save=lambda result: repo.save_result(run_id, result),
             )
-            workflow.run(request)
+            workflow.run(request, saved)
         except RunCancelled as error:
             outcome = {"status": RunStatus.CANCELLED, "error": str(error)}
         except (ResearchFailed, RunStopped) as error:

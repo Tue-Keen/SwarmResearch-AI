@@ -107,6 +107,14 @@ class SourceRegistry:
                 return found
         return None
 
+    def restore(self, sources: list[Source]) -> None:
+        """Refill an empty registry from a saved run, keeping each source's id."""
+        with self._lock:
+            for source in sources:
+                self._sources[source.id] = source
+                for key in self._keys_for(source):
+                    self._keys.setdefault(key, source.id)
+
     def is_known(self, url: str) -> bool:
         with self._lock:
             return f"url:{canonical_url(url)}" in self._keys

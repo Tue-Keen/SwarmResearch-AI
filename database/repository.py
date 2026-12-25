@@ -92,6 +92,17 @@ class Repository:
             approved=version.approved if version else False,
         )
 
+    def reopen(self, run_id: str) -> bool:
+        """Put an unsuccessful run back in the queue. Returns False if it is active or completed."""
+        with self._sessions.begin() as db:
+            row = self._run(db, run_id)
+            if RunStatus(row.status) not in (RunStatus.FAILED, RunStatus.CANCELLED):
+                return False
+            row.status, row.cancel_requested, row.finished_at = RunStatus.QUEUED, False, None
+            row.heartbeat_at = now()
+            row.progress = RunProgress().model_dump(mode="json")
+            return True
+
     def heartbeat(self, run_id: str) -> None:
         self._update(run_id)
 

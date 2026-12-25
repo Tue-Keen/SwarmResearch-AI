@@ -66,6 +66,13 @@ def cancel(run_id: str, service: Service) -> dict[str, str]:
     return {"detail": "The run will stop before its next step"}
 
 
+@router.post("/{run_id}/resume", status_code=202)
+def resume(run_id: str, service: Service) -> Started:
+    """Continue a failed or cancelled run after its last finished step."""
+    service.resume(run_id)
+    return Started(id=run_id)
+
+
 @router.get("/{run_id}/sources")
 def sources(run_id: str, service: Service) -> list[Source]:
     return service.repository.load_result(run_id).sources

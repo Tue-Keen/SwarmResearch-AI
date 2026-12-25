@@ -114,6 +114,8 @@ class ResearchResult(BaseModel):
     open_questions: list[str] = Field(default_factory=list)
     versions: list[ReportVersion] = Field(default_factory=list)
     queries: list[str] = Field(default_factory=list)
+    # Finished steps, so that an interrupted run can continue after them.
+    completed: list[str] = Field(default_factory=list)
 
     @property
     def final(self) -> ReportVersion | None:

@@ -155,6 +155,7 @@ curl -X POST http://localhost:8000/api/v1/research \
 | `GET /api/v1/research/{id}/sources`, `/claims`, `/agents`, `/versions` | Details |
 | `GET /api/v1/research/compare?left={id}&right={id}` | Compare two runs |
 | `POST /api/v1/research/{id}/cancel` | Stop before the next step |
+| `POST /api/v1/research/{id}/resume` | Continue a failed or cancelled run after its last finished step |
 | `DELETE /api/v1/research/{id}` | Delete a run and all its data |
 | `GET /api/v1/system` | Configuration status |
 | `POST /api/v1/system/check-model` | Ask the model one tiny question to test the connection |

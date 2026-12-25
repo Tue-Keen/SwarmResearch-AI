@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from api.auth import require_token
 from api.routes import research, system
 from database.repository import RunNotFound
-from services.research_service import NotConfigured, ReportNotReady, get_service
+from services.research_service import NotConfigured, NotResumable, ReportNotReady, get_service
 
 
 @asynccontextmanager
@@ -40,4 +40,5 @@ def _handler(status: int):
 
 app.add_exception_handler(RunNotFound, _handler(404))
 app.add_exception_handler(ReportNotReady, _handler(404))
+app.add_exception_handler(NotResumable, _handler(409))
 app.add_exception_handler(NotConfigured, _handler(503))

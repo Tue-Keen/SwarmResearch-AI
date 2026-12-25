@@ -12,6 +12,7 @@ from models.claim import VerificationStatus as S
 from models.report import EpistemicLabel
 from models.research import AgentState, Depth, RunStatus, Stage
 from models.source import ContentStatus
+from services.research_service import NotResumable
 from tests import fakes
 
 
@@ -324,3 +325,40 @@ def test_closing_the_application_stops_its_runs(make_service, request_, model):
     service.close()
     assert {service.repository.summary(i).status for i in ids} == {RunStatus.CANCELLED}
     assert len(model.calls) <= 2
+
+
+@pytest.mark.parametrize("agent", ["Data Analysis Agent", "Critical Analysis Agent", "Research Report Writer"])
+def test_an_interrupted_run_resumes_after_its_last_finished_step(make_service, request_, model, agent):
+    service = make_service()
+    normal = model.replies[agent]
+
+    def interrupt(prompt, number):
+        service.cancel(service.repository.list_runs()[0].id)
+        return normal(prompt, number)
+
+    model.replies[agent] = interrupt
+    run_id = service.run_now(request_)
+    assert service.repository.summary(run_id).status == RunStatus.CANCELLED
+    before = len(model.calls)
+    model.replies[agent] = normal
+    service.resume(run_id)
+    wait_until_finished(service, run_id)
+    run, result = service.repository.summary(run_id), service.repository.load_result(run_id)
+    assert run.status == RunStatus.COMPLETED and run.approved, run.progress.error
+    assert model.count("Lead Research Coordinator") == 2, "the plan was made again"
+    assert len(model.calls) - before < 9
+    assert len({s.id for s in result.sources}) == len(result.sources) == 5
+    assert len(result.claims) == 4 and run.progress.claims_verified == 1
+
+
+def test_only_unsuccessful_runs_can_be_resumed(make_service, request_, model):
+    service = make_service()
+    with pytest.raises(NotResumable):
+        service.resume(service.run_now(request_))
+
+
+def wait_until_finished(service, run_id):
+    deadline = time.monotonic() + 20
+    while not service.repository.summary(run_id).status.finished:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)

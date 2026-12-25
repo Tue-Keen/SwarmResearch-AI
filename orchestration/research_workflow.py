@@ -98,7 +98,8 @@ class ResearchWorkflow:
         self.result: ResearchResult | None = None
         self.checked: set[str] = set()
 
-    def run(self, request: ResearchRequest) -> ResearchResult:
+    def run(self, request: ResearchRequest, saved: ResearchResult | None = None) -> ResearchResult:
+        """Run a request. With ``saved``, continue an interrupted run after its last finished step."""
         order = list(Depth)
         allowed = Depth(self.settings.max_research_depth)
         if order.index(request.depth) > order.index(allowed):
@@ -109,7 +110,12 @@ class ResearchWorkflow:
         self.max_sources = min(request.max_sources, self.settings.max_research_sources)
         self.registry = SourceRegistry(self.max_sources)
         self.collector = self.collector_factory(self.registry, request, self.state, self.guard)
-        self.result = ResearchResult(request=request)
+        self.result = saved.model_copy(update={"request": request}) if saved else ResearchResult(request=request)
+        self.registry.restore(self.result.sources)
+        self.collector.queries = list(self.result.queries)
+        self.checked = {c.id for c in self.result.claims if c.checked}
+        self.state.sources(len(self.registry))
+        self.state.claims(self.result.claims, len(self.checked))
 
         try:
             self._plan()
@@ -126,26 +132,45 @@ class ResearchWorkflow:
         self._save()
         return self.result
 
+    def _done(self, step: str) -> bool:
+        return step in self.result.completed
+
+    def _finish(self, step: str) -> None:
+        self.result.completed.append(step)
+        self._save()
+
     # --- 1. Planning -------------------------------------------------------------------------
 
     def _plan(self) -> None:
+        if self._done("plan"):
+            return
         self.state.stage(Stage.PLANNING)
         today = datetime.now(UTC).date().isoformat()
         plan = self.manager.run_one(coordinator.PLANNER, coordinator.plan_task(self.request, self.profile, today))
         self.result.plan = coordinator.complete_plan(plan, self.request, self.profile)
-        self._save()
+        self._finish("plan")
 
     # --- 2. Gathering and parallel research --------------------------------------------------
 
     def _research(self) -> None:
-        self.state.stage(Stage.GATHERING)
-        # Room is held back for follow-up research and independent verification.
-        sources = self._collect(self.result.plan.subtasks, self._limit(0.65))
-        if not self._readable(sources):
-            detail = " ".join(self.state.progress.warnings[-3:])
-            raise ResearchFailed(f"No readable sources were found, so no report was written. {detail}".strip())
-        self._run_research_agents(list(RESEARCH_AGENTS), self.result.plan.subtasks, sources, required=True)
+        if not self._done("gather"):
+            self.state.stage(Stage.GATHERING)
+            # Room is held back for follow-up research and independent verification.
+            self._collect(self.result.plan.subtasks, self._limit(0.65))
+            if not self._readable(self.registry.all()):
+                detail = " ".join(self.state.progress.warnings[-3:])
+                raise ResearchFailed(f"No readable sources were found, so no report was written. {detail}".strip())
+            self._finish("gather")
+        if not self._done("research"):
+            self._run_research_agents(
+                list(RESEARCH_AGENTS), self.result.plan.subtasks, self.registry.all(), required=True
+            )
+            self._finish("research")
+        if not self._done("gaps"):
+            self._fill_gaps()
+            self._finish("gaps")
 
+    def _fill_gaps(self) -> None:
         for _ in range(self.profile.gap_rounds):
             self.state.stage(Stage.COORDINATOR_REVIEW)
             try:
@@ -258,6 +283,8 @@ class ResearchWorkflow:
     # --- 3. Verification ---------------------------------------------------------------------
 
     def _verify(self) -> None:
+        if self._done("verify"):
+            return
         self.state.stage(Stage.VERIFYING)
         rank = {"high": 0, "medium": 1, "low": 2}
         claims = sorted(self.result.claims, key=lambda c: rank[c.importance])
@@ -269,6 +296,7 @@ class ResearchWorkflow:
             ]
             self._collect(queries, self._limit(0.85), verification=True)
         self._check_claims(self.result.claims, with_critic=True)
+        self._finish("verify")
 
     def _check_claims(self, claims: list[Claim], with_critic: bool) -> None:
         specs = [fact_checker.SPEC] if claims else []
@@ -316,7 +344,12 @@ class ResearchWorkflow:
     def _write_and_review(self) -> None:
         previous: ReportDraft | None = None
         issues: list[ReviewIssue] = []
-        for attempt in range(self.settings.max_revision_loops + 1):
+        if self.result.versions:  # Resuming after at least one version.
+            last = self.result.versions[-1]
+            if last.approved:
+                return
+            previous, issues = last.draft, self._open_issues(last)
+        for attempt in range(len(self.result.versions), self.settings.max_revision_loops + 1):
             if attempt:
                 self.state.update(revision=attempt)
                 self.state.stage(Stage.REVISING)
@@ -331,12 +364,15 @@ class ResearchWorkflow:
                 return
             if version.approved or review is None:
                 return
-            previous = version.draft
-            issues = [*quality_reviewer.audit_issues(version.audit), *review.issues]
+            previous, issues = version.draft, self._open_issues(version)
         self.state.warn(
             f"The report did not reach the quality threshold of {self.settings.quality_threshold} within "
             f"{self.settings.max_revision_loops} revision(s). Read it with care."
         )
+
+    @staticmethod
+    def _open_issues(version: ReportVersion) -> list[ReviewIssue]:
+        return [*quality_reviewer.audit_issues(version.audit), *(version.review.issues if version.review else [])]
 
     def _write_version(
         self, number: int, previous: ReportDraft | None, issues: list[ReviewIssue]

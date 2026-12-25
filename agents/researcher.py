@@ -15,8 +15,10 @@ SPEC = AgentSpec(
     description="You extract factual evidence from reputable online sources.",
     instructions="""
 Work on the subtasks marked [primary]. State each finding as a single checkable claim with exact
-supporting quotes, preferring original and official sources. When sources disagree, report both
-sides as separate claims. Summarise the useful sources briefly, and mark a source outdated if
+supporting quotes, preferring original and official sources. Cover every source that bears on the
+question: give at least one claim from each, above all from sources that point the other way or
+limit the answer. A study that found no effect is a finding. Under "unanswered", list what the
+sources leave open. Summarise the useful sources briefly, and mark a source outdated if
 newer information in the pack replaces it.
 """,
     output=PrimaryFindings,

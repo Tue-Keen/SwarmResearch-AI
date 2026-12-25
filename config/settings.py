@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     llm_max_output_tokens: int = Field(8000, ge=256)
     llm_context_tokens: int = Field(128_000, ge=4096)
     llm_temperature: float | None = None
+    # Sent only when set: many models and servers reject it.
+    llm_reasoning_effort: Literal["", "none", "minimal", "low", "medium", "high"] = ""
 
     # --- Search ---
     search_provider: Literal["none", "tavily", "brave", "serper", "searxng"] = "tavily"

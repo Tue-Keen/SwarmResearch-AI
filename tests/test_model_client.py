@@ -91,6 +91,14 @@ def test_response_formats(server, make_manager, mode, expected):
     assert (server["requests"][0]["body"].get("response_format") or {}).get("type") == expected
 
 
+def test_reasoning_effort_reaches_the_server_only_when_set(server, make_manager):
+    make_manager().run_one(REVIEWER, "Check this")
+    make_manager(llm_reasoning_effort="none", llm_temperature=0.2).run_one(REVIEWER, "Check this")
+    first, second = (r["body"] for r in server["requests"])
+    assert "reasoning_effort" not in first and "temperature" not in first
+    assert second["reasoning_effort"] == "none" and second["temperature"] == 0.2
+
+
 def test_parallel_agents_over_http(server, make_manager):
     # Hung on Python 3.11 when Swarms ran these agents on a temporary asyncio loop.
     specs = [REVIEWER, replace(REVIEWER, key="other", name="Other-Agent")]

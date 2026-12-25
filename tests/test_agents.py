@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from swarms import Agent
@@ -419,3 +420,30 @@ def test_invented_conflicts_are_dropped(result, registry):
 def test_sources_without_text_are_not_offered_to_the_writer(result):
     result.sources.append(make_source("https://x.org/none", title="Bare metadata", id="S2"))
     assert "Bare metadata" not in report_writer.research_record(result)
+
+
+def test_a_real_reply_from_a_small_local_model(request_, registry):
+    """Written by Gemma 4 E4B in LM Studio, from two invented abstracts. It overstated both labels."""
+    registry.add(
+        make_source(
+            "https://doi.org/10.1/a",
+            "We studied 120 students. After 30 days, the spaced group recalled 64% of the words and the massed group recalled 41%.",
+        )
+    )
+    registry.add(
+        make_source(
+            "https://doi.org/10.1/b", "In 86 adults, spaced practice gave no advantage on a test taken the same day."
+        )
+    )
+    partial = VerificationStatus.PARTIALLY_VERIFIED
+    claims = [
+        Claim(id="C1", text="a", status=partial),
+        Claim(id="C2", text="b", status=partial),
+        Claim(id="C3", text="c"),
+    ]
+    result = ResearchResult(request=request_, sources=registry.all(), claims=claims)
+    raw = (Path(__file__).parent / "data" / "gemma_4_e4b_report.txt").read_text(encoding="utf-8")
+    clean, audit = report_writer.audit_draft(parse_reply(raw, ReportDraft), result)
+    assert audit.clean and audit.score_cap == 100
+    assert [f.label for f in clean.key_findings] == [EpistemicLabel.UNCERTAIN] * 2
+    assert len(audit.relabelled_findings) == 2

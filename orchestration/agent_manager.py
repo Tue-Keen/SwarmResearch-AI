@@ -101,6 +101,9 @@ def build_llm(settings: Settings, guard: RunGuard, spec: AgentSpec) -> GuardedLL
                 "strict": False,
             },
         }
+    if settings.llm_reasoning_effort:
+        # LiteLLM silently drops this for models it does not know, unless it is in the raw body.
+        options["extra_body"] = {"reasoning_effort": settings.llm_reasoning_effort}
     if settings.openai_base_url:
         options["base_url"] = settings.openai_base_url
     return GuardedLLM(

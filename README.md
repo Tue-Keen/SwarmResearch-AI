@@ -124,7 +124,7 @@ uvicorn api.main:app             # API at http://localhost:8000, docs at /docs
 ```
 
 On Windows you can double-click `start.bat` instead: it sets up the settings file, installs everything the first time, then opens
-the dashboard.
+the dashboard. To add web search, double-click `web-search.bat` and paste a [Tavily](https://tavily.com) key.
 
 Use **Test the model** in the sidebar before the first run.
 

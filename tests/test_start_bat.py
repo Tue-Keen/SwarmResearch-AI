@@ -42,3 +42,23 @@ def test_launcher_reaches_the_dashboard(tmp_path, monkeypatch, existing):
     else:
         assert settings.read_bytes() == TEMPLATE.read_bytes(), output
     assert (tmp_path / ".env.old").exists() == (existing == "blank")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs the real batch file")
+@pytest.mark.parametrize("key", ["tvly-dev-abc123_DEF-456", "not a key"])
+def test_web_search_setup(tmp_path, key):
+    (tmp_path / "config").mkdir()
+    shutil.copy(ROOT / "web-search.bat", tmp_path)
+    shutil.copy(ROOT / "config" / "set_search_key.ps1", tmp_path / "config")
+    shutil.copy(TEMPLATE, tmp_path / ".env")
+    done = subprocess.run(
+        ["cmd", "/c", "web-search.bat"], cwd=tmp_path, input=f"{key}\r\n\r\n".encode(), capture_output=True, timeout=120
+    )
+    settings = (tmp_path / ".env").read_text(encoding="utf-8").splitlines()
+    if key.startswith("tvly-"):
+        assert f"SEARCH_API_KEY={key}" in settings and "SEARCH_PROVIDER=tavily" in settings, done.stdout
+        assert "SEARCH_API_KEY=" not in settings and "SEARCH_PROVIDER=none" not in settings
+        assert settings[0].startswith("# Settings for") and "OPENAI_MODEL=google/gemma-4-e4b" in settings
+        assert key.encode() not in done.stdout
+    else:
+        assert settings == TEMPLATE.read_text(encoding="utf-8").splitlines()

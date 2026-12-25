@@ -3,7 +3,28 @@ rem Starts the SwarmResearch AI dashboard on Windows. The first start installs e
 setlocal
 cd /d "%~dp0"
 
-if exist .env goto :configured
+rem Ask for settings when there are none yet, or when no model is set in them.
+if defined OPENAI_MODEL goto :configured
+findstr /r /c:"^OPENAI_MODEL=[a-zA-Z0-9]" .env >nul 2>nul && goto :configured
+echo No AI model is set up yet. Which one do you want to use?
+echo   L = a local model in LM Studio (free, runs on this computer)
+echo   O = OpenAI or another online service (needs an API key)
+choice /c LO /n /m "Press L or O: "
+if errorlevel 2 goto :online
+if not errorlevel 1 goto :failed
+if exist .env copy /y .env .env.old >nul
+copy /y config\lmstudio.example.ini .env >nul || goto :failed
+echo Using the LM Studio settings. Keep LM Studio open with its server on.
+goto :configured
+
+:online
+if not exist .env copy .env.example .env >nul
+echo Fill in OPENAI_MODEL and OPENAI_API_KEY, save the file, then run this again.
+start "" notepad .env
+pause
+exit /b 0
+
+:configured
 set "PY=.venv\Scripts\python.exe"
 if not exist %PY% goto :create
 %PY% -c "import sys; sys.exit(sys.version_info < (3, 11))" 2>nul && goto :packages

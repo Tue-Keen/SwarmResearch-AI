@@ -1,0 +1,243 @@
+"""Builds Swarms agents and runs them through Swarms workflows.
+
+This is the only module that imports Swarms. Verified against swarms 18.0.1.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import warnings
+from collections.abc import Callable, Sequence
+from typing import Any, TypeVar
+
+from pydantic import BaseModel
+
+# Read when Swarms is imported. Telemetry stays off unless the user has turned it on.
+os.environ.setdefault("SWARMS_TELEMETRY_ON", "false")
+os.environ.setdefault("WORKSPACE_DIR", "agent_workspace")
+# Swarms logs provider errors with full tracebacks, which can hold request data. This project
+# logs the same failures itself, with secrets redacted.
+os.environ.setdefault("SWARMS_GLOBAL_LOGGER_ON", "false")
+# Use the price table bundled with LiteLLM instead of downloading one at import.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
+
+from swarms import Agent, ConcurrentWorkflow, SequentialWorkflow
+from swarms.utils.litellm_wrapper import LiteLLM
+
+from agents.base import AgentReplyError, AgentSpec, parse_reply
+from config.logging import redact
+from config.settings import Settings
+from orchestration.state_manager import RunGuard, RunStopped, StateManager
+
+# LiteLLM's response classes trip a harmless Pydantic warning on every call.
+warnings.filterwarnings("ignore", message="Pydantic serializer warnings", category=UserWarning)
+
+log = logging.getLogger("swarmresearch.agents")
+T = TypeVar("T", bound=BaseModel)
+OnOutput = Callable[[str, str], None]
+
+
+class GuardedLLM(LiteLLM):
+    """Swarms' own model client, with the run's limits checked before every call."""
+
+    def __init__(self, guard: RunGuard, name: str, **options: Any):
+        super().__init__(agent_name=name, **options)
+        self._guard = guard
+        self._name = name
+
+    def run(self, *args: Any, **kwargs: Any) -> Any:
+        self._guard.before_call(self._name)
+        ok = False
+        try:
+            reply = super().run(*args, **kwargs)
+            ok = True
+            return reply
+        finally:
+            self._guard.after_call(self._name, ok)
+
+    async def arun(self, *args: Any, **kwargs: Any) -> Any:
+        self._guard.before_call(self._name)
+        ok = False
+        try:
+            reply = await super().arun(*args, **kwargs)
+            ok = True
+            return reply
+        finally:
+            self._guard.after_call(self._name, ok)
+
+    def _accumulate_usage(self, call_usage: dict | None) -> None:
+        super()._accumulate_usage(call_usage)
+        if call_usage:
+            self._guard.add_usage(call_usage)
+
+
+class ResearchAgent(Agent):
+    """A Swarms agent that always runs on a thread of its own.
+
+    ConcurrentWorkflow runs plain agents on a temporary asyncio loop, and closing that loop can
+    hang forever on Python 3.11: LiteLLM's logging worker may miss its cancellation. An agent
+    with its own ``run`` makes ConcurrentWorkflow use one thread per agent instead.
+    """
+
+    def run(self, *args: Any, **kwargs: Any) -> Any:
+        return super().run(*args, **kwargs)
+
+
+LLMFactory = Callable[[Settings, RunGuard, AgentSpec], Any]
+
+
+def build_llm(settings: Settings, guard: RunGuard, spec: AgentSpec) -> GuardedLLM:
+    options: dict[str, Any] = {}
+    if settings.llm_response_format == "json_object":
+        options["response_format"] = {"type": "json_object"}
+    elif settings.llm_response_format == "json_schema":
+        options["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": spec.output.__name__,
+                "schema": spec.output.model_json_schema(),
+                "strict": False,
+            },
+        }
+    if settings.openai_base_url:
+        options["base_url"] = settings.openai_base_url
+    return GuardedLLM(
+        guard,
+        spec.name,
+        model_name=settings.litellm_model,
+        system_prompt=spec.system_prompt,
+        # Local servers usually ignore the key, but the client insists on having one.
+        api_key=settings.openai_api_key.get_secret_value() or "not-needed",
+        max_tokens=settings.llm_max_output_tokens,
+        temperature=settings.llm_temperature,
+        retries=settings.llm_retry_attempts,
+        timeout=settings.llm_timeout_seconds,
+        # Swarms turns certificate checks off by default; keep them on.
+        ssl_verify=True,
+        **options,
+    )
+
+
+class AgentManager:
+    """Creates a fresh agent for every step, so nothing leaks between steps or runs."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        guard: RunGuard,
+        state: StateManager,
+        llm_factory: LLMFactory = build_llm,
+        on_output: OnOutput = lambda agent, output: None,
+    ):
+        self.settings = settings
+        self.guard = guard
+        self.state = state
+        self.llm_factory = llm_factory
+        self.on_output = on_output
+
+    def create(self, spec: AgentSpec) -> Agent:
+        return ResearchAgent(
+            agent_name=spec.name,
+            agent_description=spec.description,
+            system_prompt=spec.system_prompt,
+            llm=self.llm_factory(self.settings, self.guard, spec),
+            model_name=self.settings.litellm_model or "openai/unset",
+            max_loops=self.settings.max_agent_loops,
+            max_tokens=self.settings.llm_max_output_tokens,
+            context_length=self.settings.llm_context_tokens,
+            output_type="final",
+            reasoning_prompt_on=False,
+            persistent_memory=False,
+            autosave=False,
+            print_on=False,
+            verbose=False,
+        )
+
+    def run_one(self, spec: AgentSpec, task: str) -> Any:
+        """Run a single agent and return its validated output."""
+        self.guard.check()
+        try:
+            raw = self.create(spec).run(task)
+        except Exception as error:
+            raise self._failure(spec, error) from error
+        return self.read(spec, raw, task)
+
+    def run_concurrent(self, specs: Sequence[AgentSpec], task: str) -> dict[str, Any]:
+        """Run agents in parallel on one task with Swarms' ConcurrentWorkflow.
+
+        One agent failing does not lose the others' work: its entry is None and a warning is
+        recorded.
+        """
+        self.guard.check()
+        workflow = ConcurrentWorkflow(
+            name="parallel-" + "-".join(s.key for s in specs),
+            agents=[self.create(spec) for spec in specs],
+            output_type="dict-all-except-first",
+            on_error="store",
+        )
+        # A failed agent is reported under the role "<name> (failed)", its error as content.
+        replies = {m["role"]: m["content"] for m in workflow.run(task)}
+        self.guard.check()
+        outputs: dict[str, Any] = {}
+        for spec in specs:
+            outputs[spec.key] = None
+            try:
+                if spec.name not in replies:
+                    detail = str(replies.get(f"{spec.name} (failed)", "no reply"))
+                    raise AgentReplyError(redact(detail, self.settings.secret_values())[:300])
+                outputs[spec.key] = self.read(spec, replies[spec.name], task)
+            except RunStopped:
+                raise
+            except AgentReplyError as error:
+                self.state.warn(f"{spec.name.replace('-', ' ')} failed: {error}")
+        return outputs
+
+    def run_sequence(self, name: str, steps: Sequence[Any], task: str) -> dict[str, str]:
+        """Run steps in order with Swarms' SequentialWorkflow; each sees all earlier output.
+
+        A step is an AgentSpec, or any object with ``agent_name`` and ``run``.
+        """
+        self.guard.check()
+        workflow = SequentialWorkflow(
+            name=name,
+            agents=[self.create(s) if isinstance(s, AgentSpec) else s for s in steps],
+            output_type="dict-all-except-first",
+        )
+        try:
+            messages = workflow.run(task)
+        except Exception as error:
+            raise self._failure(name, error) from error
+        return {m["role"]: m["content"] for m in messages}
+
+    def read(self, spec: AgentSpec, raw: Any, task: str) -> Any:
+        """Validate a reply. If it is malformed, give the agent one chance to correct it.
+
+        The task is repeated, because a reply that was cut off cannot be completed without it.
+        """
+        try:
+            output = parse_reply(raw, spec.output)
+        except AgentReplyError as first:
+            log.info("%s reply was invalid (%s); asking for a correction", spec.name, first)
+            self.guard.check()
+            retry = (
+                f"{task}\n\nYour previous reply could not be used: {first}. Send the same content again as one "
+                f"valid JSON object that matches the schema, and nothing else.\n\nPrevious reply:\n{raw}"
+            )
+            try:
+                output = parse_reply(self.create(spec).run(retry), spec.output)
+            except AgentReplyError as second:
+                raise AgentReplyError(f"the reply was not valid ({second})") from second
+            except Exception as error:
+                raise self._failure(spec, error) from error
+        self.on_output(spec.name, output.model_dump_json())
+        return output
+
+    def _failure(self, who: AgentSpec | str, error: Exception) -> Exception:
+        """The run's own stop reason if there is one, else a readable, redacted error."""
+        if self.guard.stopped:
+            return self.guard.stopped
+        if isinstance(error, (RunStopped, AgentReplyError)):
+            return error
+        name = who if isinstance(who, str) else who.name.replace("-", " ")
+        return AgentReplyError(f"{name}: {redact(str(error), self.settings.secret_values())[:400]}")

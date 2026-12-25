@@ -1,0 +1,106 @@
+"""What evidence each verification status needs."""
+
+from __future__ import annotations
+
+import pytest
+
+from agents.critical_analyst import claim_conflicts
+from agents.fact_checker import adjudicate, adjudicate_all
+from models.claim import Claim, ClaimCategory, Evidence
+from models.claim import VerificationStatus as S
+from models.research import FactCheckOutput, Verdict
+from models.source import ContentStatus, SourceType
+from tests.conftest import make_source
+
+TEXT = "The lighthouse was finished in 1887."
+
+
+@pytest.fixture
+def sources(registry):
+    """S1 official, S2 and S3 secondary on different sites, S4 same site as S2, S5 excerpt only."""
+    registry.add(make_source("https://a.gov/x", TEXT, is_primary=True, source_type=SourceType.OFFICIAL))
+    registry.add(make_source("https://one.example.com/x", TEXT))
+    registry.add(make_source("https://two.example.org/x", TEXT))
+    registry.add(make_source("https://www.example.com/y", TEXT))
+    registry.add(make_source("https://three.example.net/x", TEXT, content_status=ContentStatus.SNIPPET))
+    return registry
+
+
+def check(registry, status, ids=(), category=ClaimCategory.GENERAL, against=(), quote=TEXT):
+    evidence = [Evidence(source_id=i, quote=quote) for i in ids]
+    evidence += [Evidence(source_id=i, quote=quote, stance="contradicts") for i in against]
+    claim = Claim(id="C1", text="Finished in 1887", category=category)
+    return adjudicate(claim, Verdict(claim_id="C1", status=status, explanation="Because.", evidence=evidence), registry)
+
+
+@pytest.mark.parametrize(
+    ("ids", "category", "expected"),
+    [
+        (["S1"], ClaimCategory.GENERAL, S.VERIFIED),
+        (["S2"], ClaimCategory.GENERAL, S.PARTIALLY_VERIFIED),
+        (["S2", "S3"], ClaimCategory.GENERAL, S.VERIFIED),
+        (["S2", "S4"], ClaimCategory.GENERAL, S.PARTIALLY_VERIFIED),
+        (["S2", "S5"], ClaimCategory.GENERAL, S.PARTIALLY_VERIFIED),
+        (["S1"], ClaimCategory.HEALTH, S.PARTIALLY_VERIFIED),
+        (["S1", "S3"], ClaimCategory.HEALTH, S.VERIFIED),
+        ([], ClaimCategory.GENERAL, S.UNVERIFIED),
+        (["S99"], ClaimCategory.GENERAL, S.UNVERIFIED),
+    ],
+    ids=[
+        "primary",
+        "one-secondary",
+        "two-sites",
+        "same-site-twice",
+        "excerpt",
+        "health-one",
+        "health-two",
+        "none",
+        "invented",
+    ],
+)
+def test_what_verified_requires(sources, ids, category, expected):
+    claim = check(sources, S.VERIFIED, ids, category)
+    assert claim.status == expected
+    assert claim.explanation.startswith("Because.")
+    assert ("Status lowered" in claim.explanation) == (expected != S.VERIFIED)
+
+
+@pytest.mark.parametrize("category", [c for c in ClaimCategory if c != ClaimCategory.GENERAL])
+def test_every_sensitive_category_needs_two_sources(sources, category):
+    assert check(sources, S.VERIFIED, ["S1"], category).status == S.PARTIALLY_VERIFIED
+
+
+def test_a_made_up_quote_is_not_evidence(sources):
+    claim = check(sources, S.VERIFIED, ["S1"], quote="The lighthouse was demolished in 1912.")
+    assert claim.status == S.UNVERIFIED
+    assert "not in the source" in claim.flags[0]
+
+
+def test_contradiction_needs_evidence(sources):
+    assert check(sources, S.CONTRADICTED).status == S.UNVERIFIED
+    assert check(sources, S.CONTRADICTED, against=["S1"]).status == S.CONTRADICTED
+    assert check(sources, S.VERIFIED, ["S1"], against=["S3"]).status == S.PARTIALLY_VERIFIED
+
+
+def test_outdated_needs_evidence(sources):
+    assert check(sources, S.OUTDATED).status == S.UNVERIFIED
+    assert check(sources, S.OUTDATED, ["S1"]).status == S.OUTDATED
+
+
+def test_status_is_never_raised(sources):
+    assert check(sources, S.UNVERIFIED, ["S1", "S2", "S3"]).status == S.UNVERIFIED
+
+
+def test_claims_without_a_verdict_stay_unverified(sources):
+    claims = [Claim(id="C1", text="a"), Claim(id="C2", text="b")]
+    verdict = Verdict(
+        claim_id="C2", status=S.VERIFIED, explanation="x", evidence=[Evidence(source_id="S1", quote=TEXT)]
+    )
+    adjudicate_all(claims, FactCheckOutput(verdicts=[verdict]), sources)
+    assert [c.status for c in claims] == [S.UNVERIFIED, S.VERIFIED]
+    assert "no verdict" in claims[0].explanation
+
+
+def test_disputed_claims_become_conflicts(sources):
+    [conflict] = claim_conflicts([check(sources, S.CONTRADICTED, ["S2"], against=["S1"])])
+    assert conflict.source_ids == ["S2", "S1"]

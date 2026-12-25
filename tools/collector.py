@@ -1,0 +1,196 @@
+"""Runs searches chosen by the agents, reads the results, and fills the source registry.
+
+Agents decide *what* to look for; this code does the looking. No model ever holds a tool that
+reaches the network, so text on a hostile page has nothing to hijack.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+
+from models.research import Subtask
+from models.source import ContentStatus, Source, SourceType
+from tools.academic_search import AcademicSearch
+from tools.citation_manager import SourceRegistry
+from tools.http_client import FetchError
+from tools.safety import wrap_untrusted
+from tools.source_evaluator import classify, evaluate, keywords
+from tools.web_search import SearchHit, SearchProvider
+from tools.webpage_extractor import WebpageExtractor
+
+log = logging.getLogger("swarmresearch.collector")
+
+
+class Collector:
+    def __init__(
+        self,
+        registry: SourceRegistry,
+        web: SearchProvider | None,
+        academic: AcademicSearch,
+        extractor: WebpageExtractor,
+        question: str,
+        preferred: list[SourceType],
+        on_source: Callable[[int], None] = lambda n: None,
+        on_warning: Callable[[str], None] = lambda m: None,
+        should_stop: Callable[[], None] = lambda: None,
+    ):
+        self.registry = registry
+        self.web = web
+        self.academic = academic
+        self.extractor = extractor
+        self.question = question
+        self.preferred = set(preferred)
+        self.on_source = on_source
+        self.on_warning = on_warning
+        self.should_stop = should_stop
+        self.queries: list[str] = []
+
+    def collect(
+        self,
+        subtasks: list[Subtask],
+        queries_per_subtask: int,
+        results_per_query: int,
+        limit: int | None = None,
+        verification: bool = False,
+    ) -> list[Source]:
+        """Run the subtasks' searches in parallel and return the sources that are new."""
+        jobs: list[tuple[str, str]] = []
+        for task in subtasks:
+            for query in (task.search_queries or [task.question])[:queries_per_subtask]:
+                query = re.sub(r"\s+", " ", query).strip()[:300]
+                for kind in self._routes(task.agent):
+                    if query and (kind, query) not in jobs:
+                        jobs.append((kind, query))
+        if not jobs:
+            return []
+        self.queries.extend(q for _, q in jobs if q not in self.queries)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            batches = list(pool.map(lambda job: self._search(*job, results_per_query), jobs))
+        self.should_stop()
+
+        # Interleave so one query cannot use up the whole source allowance.
+        candidates: list[SearchHit | Source] = []
+        for rank in range(max(map(len, batches), default=0)):
+            candidates.extend(batch[rank] for batch in batches if rank < len(batch))
+        candidates.sort(key=self._preference)
+
+        new: list[Source] = []
+        capacity = min(limit or self.registry.limit, self.registry.limit)
+        while candidates and len(self.registry) < capacity:
+            self.should_stop()
+            room = capacity - len(self.registry)
+            batch, candidates = candidates[:room], candidates[room:]
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                loaded = list(pool.map(self._load, batch))
+            for source in loaded:
+                if source is None:
+                    continue
+                source.for_verification = verification
+                stored, is_new = self.registry.add(source, capacity)
+                if stored:
+                    evaluate(stored, self.question)
+                if stored and is_new:
+                    new.append(stored)
+                    self.on_source(len(self.registry))
+        return new
+
+    def _routes(self, agent: str) -> list[str]:
+        routes = {"primary": ["web"], "academic": ["academic"], "data": ["web", "academic"]}[agent]
+        if self.web is None:
+            return ["academic"]
+        if not self.academic.providers:
+            return ["web"]
+        return routes
+
+    def _preference(self, item: SearchHit | Source) -> int:
+        kind = item.source_type if isinstance(item, Source) else classify(item.url)[0]
+        return 0 if not self.preferred or kind in self.preferred else 1
+
+    def _search(self, kind: str, query: str, limit: int) -> list[SearchHit | Source]:
+        if kind == "academic":
+            papers, errors = self.academic.search(query, limit)
+            for error in errors:
+                self.on_warning(error)
+            for paper in papers:
+                paper.found_by = f"academic search: {query}"
+            return list(papers[: limit * 2])
+        try:
+            return list(self.web.search(query, limit)) if self.web else []
+        except (FetchError, AttributeError, KeyError, TypeError, ValueError) as error:
+            reason = error if isinstance(error, FetchError) else "unexpected response"
+            self.on_warning(f"{self.web.name} search failed: {reason}")
+            return []
+
+    def _load(self, item: SearchHit | Source) -> Source | None:
+        if isinstance(item, Source):
+            return item if item.content or item.title else None
+        if self.registry.is_known(item.url):
+            return None
+        source_type, primary = classify(item.url)
+        source = Source(
+            title=item.title,
+            url=item.url,
+            published_at=item.published_at,
+            source_type=source_type,
+            is_primary=primary,
+            found_by="web search",
+        )
+        try:
+            page = self.extractor.extract(item.url)
+        except FetchError as error:
+            log.info("Could not read %s: %s", item.url, error)
+            source.retrieval_error = str(error)
+            source.content = item.snippet
+            source.content_status = ContentStatus.SNIPPET if item.snippet else ContentStatus.NONE
+            # Unreadable and nothing to quote: it cannot support anything.
+            return source if item.snippet else None
+        source.url = page.url
+        source.source_type, source.is_primary = classify(page.url)
+        source.title = page.title or item.title
+        source.publisher = page.publisher
+        source.author = page.author
+        source.published_at = page.published_at or item.published_at
+        source.content = page.text
+        source.content_status = ContentStatus.FULL_TEXT
+        source.injection_flags = page.injection_flags
+        return source
+
+
+def relevant_excerpt(text: str, question: str, limit: int) -> str:
+    """The passages that best match the question, in their original order."""
+    if len(text) <= limit:
+        return text
+    wanted = keywords(question)
+    paragraphs = [p[:1500] for p in text.split("\n") if p.strip()]
+    scored = []
+    for index, paragraph in enumerate(paragraphs):
+        score = len(wanted & keywords(paragraph)) + 0.5 * bool(re.search(r"\d", paragraph))
+        scored.append((score + (1 if index < 3 else 0), -index))
+    chosen: set[int] = set()
+    used = 0
+    for _, negative in sorted(scored, reverse=True):
+        size = len(paragraphs[-negative]) + 1
+        if used + size <= limit:
+            chosen.add(-negative)
+            used += size
+    return "\n".join(paragraphs[i] for i in sorted(chosen)) or text[:limit]
+
+
+def evidence_pack(sources: list[Source], question: str, excerpt_chars: int) -> str:
+    """The sources as fenced, untrusted text for an agent's prompt."""
+    blocks = []
+    for source in sources:
+        if not source.content:
+            continue
+        header = (
+            f"[{source.id}] title={source.title!r} publisher={source.publisher!r} "
+            f"date={source.published_at or 'unknown'} type={source.source_type} "
+            f"{'primary' if source.is_primary else 'secondary'} text={source.content_status} "
+            f"credibility={source.score.overall if source.score else 'n/a'}/100"
+        )
+        blocks.append((header, relevant_excerpt(source.content, question, excerpt_chars)))
+    return wrap_untrusted(blocks) if blocks else "No source text is available."

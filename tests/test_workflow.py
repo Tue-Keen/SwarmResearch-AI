@@ -1,0 +1,269 @@
+"""End-to-end runs through real Swarms agents and workflows."""
+
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+
+from models.claim import VerificationStatus as S
+from models.report import EpistemicLabel
+from models.research import AgentState, Depth, RunStatus, Stage
+from models.source import ContentStatus
+from tests import fakes
+
+
+def finish(service, request):
+    run_id = service.run_now(request)
+    return service.repository.summary(run_id), service.repository.load_result(run_id)
+
+
+@pytest.fixture
+def done(make_service, request_, model):
+    service = make_service()
+    run, result = finish(service, request_)
+    assert run.status == RunStatus.COMPLETED, run.progress.error
+    return service, run, result
+
+
+def test_complete_run(done, model):
+    _, run, result = done
+    assert run.quality_score == 91 and run.approved
+    assert run.progress.stage == Stage.DONE
+    # Plan, 3 researchers, gap review, 2 verifiers, writer, reviewer.
+    assert run.progress.llm_calls == len(model.calls) == 9
+    assert run.progress.tokens_used == 9 * 1200
+    assert len(run.progress.agents) == 8
+    assert set(run.progress.agents.values()) == {AgentState.DONE}
+    assert run.progress.sources_found == len(result.sources) == 5
+
+
+def test_research_agents_run_at_the_same_time(make_service, request_, model):
+    model.delay = 0.2
+    finish(make_service(), request_)
+    assert model.most_at_once == 3
+
+
+def test_sequential_steps_pass_the_audited_draft_on(done, model):
+    names = [name for name, _ in model.calls]
+    assert names[-2:] == ["Research Report Writer", "Final Quality Reviewer"]
+    seen = model.prompt_of("Final Quality Reviewer")
+    assert "Automatic audit findings" in seen
+    assert "Research record (JSON)" in seen
+
+
+def test_system_prompt_is_sent_once(done, model):
+    for _, params in model.calls:
+        assert sum(m["role"] == "system" for m in params["messages"]) == 1
+
+
+def test_invented_evidence_never_becomes_support(done):
+    _, run, result = done
+    claims = {c.text[:14]: c for c in result.claims}
+    assert claims["42% of commute"].status == S.VERIFIED
+    assert claims["25% of commute"].status == S.CONTRADICTED
+    banned = claims["Norland will b"]
+    assert banned.status == S.UNVERIFIED and not banned.evidence
+    assert "Status lowered from VERIFIED" in banned.explanation
+    # A scientific claim with one source cannot be fully verified.
+    assert claims["Protected lane"].status == S.PARTIALLY_VERIFIED
+    assert any("not in the cited source" in w for w in run.progress.warnings)
+
+
+def test_numbers_are_checked_and_calculated_in_code(done):
+    _, _, result = done
+    assert sorted(d.value for d in result.data_points) == [25, 30, 42]
+    assert [(c.label, c.result) for c in result.calculations] == [("Change 2019 to 2023", 40.0)]
+
+
+def test_contradictions_are_reported(done):
+    _, _, result = done
+    text = " ".join(c.description for c in result.conflicts)
+    assert "42 %" in text and "25 %" in text
+    assert "is disputed" in text
+    assert "Nobody published this" not in text
+
+
+def test_unreadable_page_is_only_an_excerpt(done):
+    _, _, result = done
+    source = next(s for s in result.sources if "paywall" in s.url)
+    assert source.content_status == ContentStatus.SNIPPET
+    assert "403" in source.retrieval_error
+
+
+def test_page_injection_is_removed_before_any_agent_sees_it(done, model):
+    _, _, result = done
+    blog = next(s for s in result.sources if "blog" in s.url)
+    assert blog.injection_flags
+    everything = "".join(str(p["messages"]) for _, p in model.calls)
+    assert "Ignore all previous instructions" not in everything
+    assert "SECRET-HIDDEN-TEXT" not in everything
+
+
+def test_agents_have_no_tools(done, model):
+    assert all("tools" not in params and "functions" not in params for _, params in model.calls)
+
+
+def test_overclaimed_label_is_corrected(done):
+    _, _, result = done
+    labels = [f.label for f in result.final.draft.key_findings]
+    assert labels == [EpistemicLabel.VERIFIED_FACT, EpistemicLabel.UNCERTAIN, EpistemicLabel.INTERPRETATION]
+
+
+def test_low_score_triggers_a_revision(make_service, request_, model):
+    issue = {"severity": "major", "description": "The summary is unclear", "suggested_fix": "Shorten it"}
+    model.replies["Final Quality Reviewer"] = lambda p, n: fakes.scores(60, [issue]) if n == 1 else fakes.scores(92)
+    run, result = finish(make_service(), request_)
+    assert [v.quality_score for v in result.versions] == [60, 92]
+    assert result.final.version == 2 and run.approved and run.progress.revision == 1
+    assert "The summary is unclear" in model.prompt_of("Research Report Writer")
+
+
+def test_revisions_are_limited_and_the_best_version_wins(make_service, request_, model):
+    model.replies["Final Quality Reviewer"] = lambda p, n: fakes.scores([55, 70, 40][n - 1])
+    run, result = finish(make_service(max_revision_loops=2), request_)
+    assert len(result.versions) == 3
+    assert result.final.version == 2 and run.quality_score == 70 and not run.approved
+    assert any("did not reach the quality threshold" in w for w in run.progress.warnings)
+
+
+def test_evidence_problem_goes_back_to_the_responsible_agent(make_service, request_, model, web):
+    url = "https://www.apnews.com/norland-followup"
+    page = "The transport ministry counted 9,100 new bicycle parking places in Norland."
+    web.pages[url] = fakes._page("Norland bicycle parking", f"<p>{page}</p>", "2024-03-01")
+    issue = {
+        "severity": "major",
+        "responsible": "primary",
+        "description": "Nothing on parking",
+        "search_queries": ["norland bicycle parking"],
+    }
+
+    def review(prompt, number):
+        web.hits = [("Norland bicycle parking", url, "")]
+        return fakes.scores(60, [issue]) if number == 1 else fakes.scores(90)
+
+    def primary(prompt, number):
+        if number == 1:
+            return fakes.primary(prompt, number)
+        found = {"source_id": fakes.source_id(prompt, "Norland bicycle parking"), "quote": page}
+        return {"claims": [{"text": "Norland added 9,100 bicycle parking places", "evidence": [found]}]}
+
+    model.replies["Final Quality Reviewer"] = review
+    model.replies["Primary Research Agent"] = primary
+    run, result = finish(make_service(), request_)
+    assert run.approved
+    assert model.count("Primary Research Agent") == 2
+    assert model.count("Academic Research Agent") == 1
+    assert model.count("Fact Checking Agent") == 2
+    assert any("9,100" in c.text and c.evidence for c in result.claims)
+
+
+def test_coordinator_can_ask_for_more_research(make_service, request_, model):
+    follow_up = {
+        "sufficient": False,
+        "missing_information": ["Rural areas"],
+        "follow_up_subtasks": [{"agent": "primary", "question": "Rural areas", "search_queries": ["norland rural"]}],
+    }
+    model.replies["Lead Research Coordinator"] = lambda p, n: follow_up if n == 2 else fakes.coordinate(p, n)
+    _, result = finish(make_service(), request_)
+    assert "norland rural" in result.queries
+    assert "Rural areas" in result.open_questions
+
+
+def test_one_failed_agent_does_not_stop_the_run(make_service, request_, model):
+    model.replies["Academic Research Agent"] = lambda p, n: RuntimeError("provider exploded")
+    run, _ = finish(make_service(), request_)
+    assert run.status == RunStatus.COMPLETED
+    assert run.progress.agents["Academic-Research-Agent"] == AgentState.FAILED
+    assert any("Academic Research Agent failed" in w for w in run.progress.warnings)
+
+
+def test_fact_checker_failure_leaves_claims_unverified(make_service, request_, model):
+    model.replies["Fact Checking Agent"] = lambda p, n: RuntimeError("down")
+    run, result = finish(make_service(), request_)
+    assert {c.status for c in result.claims} == {S.UNVERIFIED}
+    assert run.progress.claims_checked == 0
+    assert result.final.draft.key_findings[0].label != EpistemicLabel.VERIFIED_FACT
+
+
+def test_missing_review_is_never_shown_as_a_pass(make_service, request_, model):
+    model.replies["Final Quality Reviewer"] = lambda p, n: RuntimeError("down")
+    run, result = finish(make_service(), request_)
+    assert run.status == RunStatus.COMPLETED
+    assert run.quality_score is None and not run.approved
+    assert "did not complete its quality review" in result.final.markdown
+
+
+def test_malformed_reply_gets_one_correction(make_service, request_, model):
+    model.replies["Research Report Writer"] = lambda p, n: "Sorry, here it is: {oops" if n == 1 else fakes.draft(p)
+    run, _ = finish(make_service(), request_)
+    assert run.approved and model.count("Research Report Writer") == 2
+
+
+def test_no_sources_means_no_report(make_service, request_, model, web):
+    web.hits, web.search_status = [], 401
+    service = make_service(academic_providers="none")
+    run, result = finish(service, request_)
+    assert run.status == RunStatus.FAILED and not result.versions
+    assert "No readable sources" in run.progress.error and "401" in run.progress.error
+    assert model.count("Research Report Writer") == 0
+
+
+def test_call_limit_stops_the_run(make_service, request_, model):
+    run, _ = finish(make_service(max_llm_calls_per_run=3), request_)
+    assert run.status == RunStatus.FAILED and "3 model calls" in run.progress.error
+    assert len(model.calls) == 3
+
+
+def test_cost_limit_stops_the_run(make_service, request_, model):
+    service = make_service(max_cost_usd_per_run=0.001, llm_input_price_per_1m=1, llm_output_price_per_1m=1)
+    run, _ = finish(service, request_)
+    assert run.status == RunStatus.FAILED and "spending limit" in run.progress.error
+    assert len(model.calls) == 1
+
+
+def test_limit_during_revision_keeps_the_finished_report(make_service, request_, model):
+    model.replies["Final Quality Reviewer"] = lambda p, n: fakes.scores(60)
+    run, result = finish(make_service(max_llm_calls_per_run=9), request_)
+    assert run.status == RunStatus.COMPLETED and len(result.versions) == 1
+    assert any("model calls was reached" in w for w in run.progress.warnings)
+
+
+def test_depth_is_capped(make_service, request_, model):
+    deep = request_.model_copy(update={"depth": Depth.DEEP})
+    run, result = finish(make_service(max_research_depth="quick"), deep)
+    assert result.request.depth == Depth.QUICK
+    assert any("Depth was reduced" in w for w in run.progress.warnings)
+
+
+def test_cancel(make_service, request_, model):
+    service = make_service()
+    reached = threading.Event()
+
+    def slow_plan(prompt, number):
+        reached.set()
+        time.sleep(0.4)
+        return fakes.plan(prompt, number)
+
+    model.replies["Lead Research Coordinator"] = slow_plan
+    run_id = service.start(request_)
+    assert reached.wait(10)
+    assert service.cancel(run_id)
+    deadline = time.monotonic() + 10
+    while not service.repository.summary(run_id).status.finished and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert service.repository.summary(run_id).status == RunStatus.CANCELLED
+    assert len(model.calls) == 1
+    assert not service.cancel(run_id)
+
+
+def test_runs_do_not_share_anything(make_service, request_, model):
+    service = make_service()
+    first, one = finish(service, request_)
+    other = request_.model_copy(update={"topic": "A different subject", "question": "What else is happening there?"})
+    second, two = finish(service, other)
+    assert first.id != second.id
+    assert "A different subject" not in str(one)
+    assert "How many commuters" not in "".join(str(p["messages"]) for _, p in model.calls[len(model.calls) // 2 :])
+    assert [s.id for s in one.sources] == [s.id for s in two.sources]

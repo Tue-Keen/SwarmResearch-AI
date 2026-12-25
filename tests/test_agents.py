@@ -1,0 +1,282 @@
+"""Agent configuration, planning, claim extraction, data analysis, writing and review rules."""
+
+from __future__ import annotations
+
+import pytest
+from swarms import Agent
+
+from agents import (
+    academic_researcher,
+    coordinator,
+    critical_analyst,
+    data_analyst,
+    fact_checker,
+    quality_reviewer,
+    report_writer,
+    researcher,
+)
+from agents.base import AgentReplyError, parse_reply
+from models.claim import Claim, ClaimCategory, Evidence, VerificationStatus
+from models.report import AuditResult, EpistemicLabel, QualityReview, ReportDraft, ResearchResult
+from models.research import (
+    DEPTH_PROFILES,
+    Calculation,
+    ClaimDraft,
+    CoordinatorReview,
+    DataPoint,
+    Depth,
+    ResearchPlan,
+)
+from orchestration.agent_manager import AgentManager, GuardedLLM
+from orchestration.state_manager import RunGuard, StateManager
+from tests import fakes
+from tests.conftest import make_source
+
+SPECS = [
+    coordinator.PLANNER,
+    coordinator.REVIEWER,
+    researcher.SPEC,
+    academic_researcher.SPEC,
+    data_analyst.SPEC,
+    fact_checker.SPEC,
+    critical_analyst.SPEC,
+    report_writer.SPEC,
+    quality_reviewer.SPEC,
+]
+
+
+@pytest.mark.parametrize("spec", SPECS, ids=lambda s: f"{s.name}-{s.output.__name__}")
+def test_each_agent_is_a_configured_swarms_agent(spec, make_settings):
+    settings = make_settings(max_agent_loops=1, llm_max_output_tokens=1234, openai_base_url="http://localhost:1/v1")
+    state = StateManager()
+    agent = AgentManager(settings, RunGuard(settings, state), state).create(spec)
+    assert isinstance(agent, Agent) and isinstance(agent.llm, GuardedLLM)
+    assert agent.agent_name == spec.name and agent.max_loops == 1
+    assert "Never add facts" in agent.system_prompt and spec.output.__name__ in agent.system_prompt
+    assert not agent.tools
+    # Swarms leaves certificate checks off unless told otherwise.
+    assert agent.llm.ssl_verify is True
+    assert agent.llm.max_tokens == 1234
+    assert agent.llm.model_name == "openai/test-model"
+    assert agent.llm.base_url == "http://localhost:1/v1"
+
+
+def test_there_are_eight_agents():
+    assert len({s.name for s in SPECS}) == 8
+
+
+# --- Replies ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"sufficient": true}',
+        '```json\n{"sufficient": true}\n```',
+        '<think>{"sufficient": false}</think>Here you go: {"sufficient": true} Hope it helps.',
+        '{"sufficient": true, "concerns": null, "surprise": 1}',
+    ],
+)
+def test_reply_parsing(raw):
+    review = parse_reply(raw, CoordinatorReview)
+    assert review.sufficient and review.concerns == []
+
+
+@pytest.mark.parametrize("raw", ["no json", '{"sufficient": tru', "{}", '{"outer": {"sufficient": true}}'])
+def test_unusable_replies_are_rejected(raw):
+    with pytest.raises(AgentReplyError):
+        parse_reply(raw, CoordinatorReview)
+
+
+# --- Task generation --------------------------------------------------------------------------
+
+
+def test_plan_is_limited_and_covers_every_research_agent(request_):
+    plan = ResearchPlan(interpretation="x", subtasks=[{"agent": "primary", "question": "only one"}])
+    done = coordinator.complete_plan(plan, request_, DEPTH_PROFILES[Depth.STANDARD])
+    assert {t.agent for t in done.subtasks} == {"primary", "academic", "data"}
+    many = ResearchPlan(interpretation="x", subtasks=[{"question": str(i)} for i in range(20)])
+    assert len(coordinator.complete_plan(many, request_, DEPTH_PROFILES[Depth.QUICK]).subtasks) == 3
+
+
+# --- Claim extraction -------------------------------------------------------------------------
+
+
+def draft(text, source_id="S1", quote="The bridge carried 900 trams a day.", **fields):
+    return ClaimDraft(text=text, evidence=[Evidence(source_id=source_id, quote=quote)], **fields)
+
+
+def test_claims_keep_only_real_quotes(registry):
+    registry.add(make_source(content="The bridge carried 900 trams a day."))
+    claims: list[Claim] = []
+    added, rejected = researcher.merge_claims(
+        claims,
+        [
+            draft("The bridge carried 900 trams daily"),
+            draft("It was painted blue", quote="It was painted blue in 1950."),
+        ],
+        "agent",
+        registry,
+        10,
+    )
+    assert [c.id for c in added] == ["C1", "C2"] and rejected == 1
+    assert claims[0].evidence[0].located and claims[1].evidence == []
+
+
+def test_repeated_claims_merge_but_different_ones_do_not(registry):
+    registry.add(make_source(content="The bridge carried 900 trams a day."))
+    claims: list[Claim] = []
+    drafts = [
+        draft("The bridge carried 900 trams a day"),
+        draft("The bridge carried 900 trams a day."),
+        draft("The bridge carried 800 trams a day"),
+        draft("The bridge never carried 900 trams a day"),
+    ]
+    researcher.merge_claims(claims, drafts, "agent", registry, 10)
+    assert len(claims) == 3
+    assert len(claims[0].evidence) == 1
+
+
+def test_claim_limit(registry):
+    claims: list[Claim] = []
+    researcher.merge_claims(claims, [draft(f"Claim number {i}") for i in range(9)], "agent", registry, 4)
+    assert len(claims) == 4
+
+
+def test_sensitive_claims_are_recognised_even_if_labelled_general():
+    assert researcher.classify_claim("The drug halves mortality", ClaimCategory.GENERAL) == ClaimCategory.HEALTH
+    assert researcher.classify_claim("The tower is tall", ClaimCategory.GENERAL) == ClaimCategory.GENERAL
+
+
+# --- Data analysis ----------------------------------------------------------------------------
+
+
+def point(id_="D1", value=5.0, quote="Output was 5 tonnes in 2020.", source="S1", period="2020", unit="tonnes"):
+    return DataPoint(id=id_, metric="Output", period=period, value=value, unit=unit, source_id=source, quote=quote)
+
+
+def test_numbers_must_be_in_the_quote_and_the_source(registry):
+    registry.add(make_source(content="Output was 5 tonnes in 2020. Exports reached 2.5 million crates."))
+    kept, _, rejected = data_analyst.check_data_points(
+        [
+            point("D1"),
+            point("D2", value=6, period="2021"),
+            point("D3", quote="Output was 9 tonnes in 2021.", value=9, period="2021"),
+            point("D4", value=2_500_000, quote="Exports reached 2.5 million crates.", period="x"),
+            point("D5", source="S9"),
+        ],
+        [],
+        registry,
+    )
+    assert [p.value for p in kept] == [5, 2_500_000] and rejected == 3
+
+
+@pytest.mark.parametrize(
+    ("operation", "values", "expected"),
+    [
+        ("difference", (30, 42), 12),
+        ("percent_change", (30, 42), 40),
+        ("ratio", (42, 21), 2),
+        ("sum", (1, 2, 3), 6),
+        ("mean", (1, 2, 3), 2),
+    ],
+)
+def test_calculations(operation, values, expected):
+    points = [point(f"D{i}", value=v) for i, v in enumerate(values)]
+    ids = {p.id: p.id for p in points}
+    [result] = data_analyst.calculate([Calculation(label="x", operation=operation, inputs=list(ids))], points, ids)
+    assert result.result == expected
+
+
+def test_invalid_calculations_are_skipped():
+    points = [point("D1", value=0), point("D2", value=4), point("D3", value=4, unit="litres")]
+    ids = {p.id: p.id for p in points}
+    asked = [
+        Calculation(label="divide by zero", operation="percent_change", inputs=["D1", "D2"]),
+        Calculation(label="mixed units", operation="sum", inputs=["D2", "D3"]),
+        Calculation(label="unknown input", operation="sum", inputs=["D2", "D8"]),
+    ]
+    assert data_analyst.calculate(asked, points, ids) == []
+
+
+def test_numeric_contradictions():
+    a, b = point("D1", value=100), point("D2", value=150, source="S2")
+    close, other_year = point("D3", value=102, source="S3"), point("D4", value=900, source="S4", period="1990")
+    found = data_analyst.numeric_conflicts([a, b, close, other_year])
+    assert [c.source_ids for c in found] == [["S1", "S2"], ["S2", "S3"]]
+
+
+# --- Writing and review -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def result(request_, registry):
+    registry.add(make_source(content="The share was 42.4% in 2023."))
+    verified = Claim(id="C1", text="42.4%", status=VerificationStatus.VERIFIED)
+    verified.evidence = [Evidence(source_id="S1", quote="The share was 42.4% in 2023.", located=True)]
+    unverified = Claim(id="C2", text="nobody knows")
+    return ResearchResult(request=request_, sources=registry.all(), claims=[verified, unverified])
+
+
+def make_draft(**changes) -> ReportDraft:
+    return ReportDraft(
+        **(
+            fakes.draft("")
+            | {"key_findings": [{"statement": "Fine [S1]", "claim_ids": ["C1"]}]}
+            | {
+                name: "Nothing to add."
+                for name in (
+                    "executive_summary",
+                    "supporting_evidence",
+                    "statistical_analysis",
+                    "conflicting_evidence",
+                    "conclusions",
+                )
+            }
+            | changes
+        )
+    )
+
+
+def test_audit_accepts_a_faithful_draft(result):
+    clean, audit = report_writer.audit_draft(make_draft(executive_summary="It was 42% in 2023 [S1]."), result)
+    assert audit.clean and audit.score_cap == 100
+    assert clean.executive_summary == "It was 42% in 2023 [S1]."
+
+
+def test_audit_catches_invented_material(result):
+    text = "It was 97% [S1, S42]. See [the study](https://fake.example/x) or https://made.up/y."
+    clean, audit = report_writer.audit_draft(make_draft(executive_summary=text), result)
+    assert "S42" not in clean.executive_summary and "http" not in clean.executive_summary
+    assert "[S1]" in clean.executive_summary
+    assert "S42" in audit.unknown_citations and audit.unsupported_numbers == ["97"]
+    assert audit.score_cap == 70
+    assert {i.severity for i in quality_reviewer.audit_issues(audit)} == {"critical"}
+
+
+def test_audit_labels(result):
+    findings = [
+        {"statement": "A [S1]", "label": "verified_fact", "claim_ids": ["C1"]},
+        {"statement": "B", "label": "verified_fact", "claim_ids": ["C2"]},
+        {"statement": "C", "label": "verified_fact", "claim_ids": ["C404"]},
+        {"statement": "D", "label": "verified_fact", "claim_ids": ["C1"]},
+    ]
+    clean, audit = report_writer.audit_draft(make_draft(key_findings=findings), result)
+    L = EpistemicLabel
+    assert [f.label for f in clean.key_findings] == [L.VERIFIED_FACT, L.UNSUPPORTED, L.UNCERTAIN, L.VERIFIED_FACT]
+    assert clean.key_findings[3].statement == "D [S1]"
+    assert audit.uncited_findings == ["C"]
+
+
+def test_quality_score_cannot_outrun_the_evidence():
+    review = QualityReview(**fakes.scores(95))
+    assert quality_reviewer.final_score(review, AuditResult()) == 95
+    assert quality_reviewer.final_score(review, AuditResult(score_cap=70)) == 70
+    review.scores.factual_accuracy = 40
+    assert quality_reviewer.final_score(review, AuditResult()) == 50
+
+
+def test_a_critical_issue_blocks_approval():
+    review = QualityReview(**fakes.scores(95, [{"severity": "critical", "description": "Wrong"}]))
+    assert not quality_reviewer.is_approved(95, review, 85)
+    assert quality_reviewer.is_approved(85, QualityReview(**fakes.scores(85)), 85)

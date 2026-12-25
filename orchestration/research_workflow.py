@@ -1,0 +1,375 @@
+"""The research pipeline: plan, gather, research in parallel, verify, write, review, revise."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+from agents import (
+    academic_researcher,
+    coordinator,
+    critical_analyst,
+    data_analyst,
+    fact_checker,
+    quality_reviewer,
+    report_writer,
+    researcher,
+)
+from agents.base import AgentReplyError
+from config.settings import Settings
+from models.claim import Claim
+from models.report import AuditResult, QualityReview, ReportDraft, ReportVersion, ResearchResult, ReviewIssue
+from models.research import (
+    DEPTH_PROFILES,
+    AcademicFindings,
+    CriticalAnalysis,
+    DataFindings,
+    Depth,
+    PrimaryFindings,
+    ResearchRequest,
+    Stage,
+    Subtask,
+)
+from models.source import Source
+from orchestration.agent_manager import AgentManager
+from orchestration.state_manager import RunGuard, RunStopped, StateManager
+from reports.renderer import render_markdown
+from tools.citation_manager import SourceRegistry
+from tools.collector import Collector, evidence_pack
+
+log = logging.getLogger("swarmresearch.workflow")
+
+RESEARCH_AGENTS = {
+    "primary": researcher.SPEC,
+    "academic": academic_researcher.SPEC,
+    "data": data_analyst.SPEC,
+}
+CollectorFactory = Callable[[SourceRegistry, ResearchRequest, StateManager, RunGuard], Collector]
+
+
+class ResearchFailed(RuntimeError):
+    """The run could not produce a report. The message is meant for the user."""
+
+
+class CitationAuditStep:
+    """Sits between the writer and the reviewer in the SequentialWorkflow.
+
+    It is code, not a model: it removes invented citations, corrects labels and flags unknown
+    numbers, then passes the audited draft to the reviewer.
+    """
+
+    agent_name = "Citation-Auditor"
+
+    def __init__(self, manager: AgentManager, result: ResearchResult, brief: str):
+        self._manager = manager
+        self._brief = brief
+        self._result = result
+        self.draft: ReportDraft | None = None
+        self.audit = AuditResult()
+
+    def run(self, task: str, *args: Any, **kwargs: Any) -> str:
+        written = self._manager.read(report_writer.SPEC, task, self._brief)
+        self.draft, self.audit = report_writer.audit_draft(written, self._result)
+        return quality_reviewer.audited_draft_message(self.draft, self.audit)
+
+
+class ResearchWorkflow:
+    """Runs one research request. Create a new instance for every run."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        manager: AgentManager,
+        state: StateManager,
+        guard: RunGuard,
+        collector_factory: CollectorFactory,
+        on_save: Callable[[ResearchResult], None] = lambda r: None,
+    ):
+        self.settings = settings
+        self.manager = manager
+        self.state = state
+        self.guard = guard
+        self.collector_factory = collector_factory
+        self.on_save = on_save
+        self.result: ResearchResult | None = None
+        self.checked: set[str] = set()
+
+    def run(self, request: ResearchRequest) -> ResearchResult:
+        order = list(Depth)
+        allowed = Depth(self.settings.max_research_depth)
+        if order.index(request.depth) > order.index(allowed):
+            self.state.warn(f"Depth was reduced to {allowed}, the configured maximum.")
+            request = request.model_copy(update={"depth": allowed})
+        self.request = request
+        self.profile = DEPTH_PROFILES[request.depth]
+        self.max_sources = min(request.max_sources, self.settings.max_research_sources)
+        self.registry = SourceRegistry(self.max_sources)
+        self.collector = self.collector_factory(self.registry, request, self.state, self.guard)
+        self.result = ResearchResult(request=request)
+
+        try:
+            self._plan()
+            self._research()
+            self._verify()
+            self._write_and_review()
+        except RunStopped as stop:
+            # A finished draft is worth keeping even if a limit stopped a later revision.
+            if self.result.final is None:
+                raise
+            self.state.warn(f"{stop} The best report finished before that was kept.")
+        self._save()
+        return self.result
+
+    # --- 1. Planning -------------------------------------------------------------------------
+
+    def _plan(self) -> None:
+        self.state.stage(Stage.PLANNING)
+        today = datetime.now(UTC).date().isoformat()
+        plan = self.manager.run_one(coordinator.PLANNER, coordinator.plan_task(self.request, self.profile, today))
+        self.result.plan = coordinator.complete_plan(plan, self.request, self.profile)
+        self._save()
+
+    # --- 2. Gathering and parallel research --------------------------------------------------
+
+    def _research(self) -> None:
+        self.state.stage(Stage.GATHERING)
+        # Room is held back for follow-up research and independent verification.
+        sources = self._collect(self.result.plan.subtasks, share=0.65)
+        if not self._readable(sources):
+            detail = " ".join(self.state.progress.warnings[-3:])
+            raise ResearchFailed(f"No readable sources were found, so no report was written. {detail}".strip())
+        self._run_research_agents(list(RESEARCH_AGENTS), self.result.plan.subtasks, sources, required=True)
+
+        for _ in range(self.profile.gap_rounds):
+            self.state.stage(Stage.COORDINATOR_REVIEW)
+            try:
+                review = self.manager.run_one(
+                    coordinator.REVIEWER, coordinator.review_task(self.result, self.result.claims)
+                )
+            except AgentReplyError as error:
+                self.state.warn(f"The coordinator's review was skipped: {error}")
+                break
+            self.result.open_questions = list(
+                dict.fromkeys([*self.result.open_questions, *review.concerns, *review.missing_information])
+            )
+            self._save()
+            if review.sufficient or not review.follow_up_subtasks:
+                break
+            self.state.stage(Stage.GATHERING)
+            tasks = review.follow_up_subtasks[: self.profile.max_subtasks]
+            sources = self._collect(tasks, share=0.85)
+            if not self._readable(sources):
+                break
+            self._run_research_agents(list(dict.fromkeys(t.agent for t in tasks)), tasks, sources)
+
+    def _collect(self, tasks: list[Subtask], share: float, verification: bool = False) -> list[Source]:
+        limit = max(1, round(self.max_sources * share))
+        new = self.collector.collect(
+            tasks,
+            self.profile.queries_per_subtask,
+            self.profile.results_per_query,
+            limit=limit,
+            verification=verification,
+        )
+        self.result.sources = self.registry.all()
+        self.result.queries = list(self.collector.queries)
+        self._save()
+        return new
+
+    @staticmethod
+    def _readable(sources: list[Source]) -> bool:
+        return any(s.content for s in sources)
+
+    def _run_research_agents(
+        self, keys: list[str], tasks: list[Subtask], sources: list[Source], required: bool = False
+    ) -> None:
+        self.state.stage(Stage.RESEARCHING)
+        assignments = "\n".join(f"- [{t.agent}] {t.question}" for t in tasks)
+        task = f"Question: {self.request.question}\n\nSubtasks:\n{assignments}\n\n" + self._pack(sources)
+        outputs = self.manager.run_concurrent([RESEARCH_AGENTS[k] for k in keys], task)
+        if required and not any(outputs.values()):
+            raise ResearchFailed("Every research agent failed. " + " ".join(self.state.progress.warnings[-3:]))
+        if findings := outputs.get("primary"):
+            self._take_primary(findings)
+        if findings := outputs.get("academic"):
+            self._take_academic(findings)
+        if findings := outputs.get("data"):
+            self._take_data(findings)
+        self.state.claims(self.result.claims, len(self.checked))
+        self._save()
+
+    def _pack(self, sources: list[Source]) -> str:
+        return "Sources:\n" + evidence_pack(
+            sources, f"{self.request.topic} {self.request.question}", self.settings.source_excerpt_chars
+        )
+
+    def _merge(self, drafts, agent: str) -> None:
+        _, rejected = researcher.merge_claims(
+            self.result.claims, drafts, agent, self.registry, self.settings.max_claims
+        )
+        if rejected:
+            self.state.warn(
+                f"{rejected} quote(s) from the {agent.replace('-', ' ')} were not in the cited source "
+                "and were discarded."
+            )
+
+    def _take_primary(self, findings: PrimaryFindings) -> None:
+        self._merge(findings.claims, researcher.SPEC.name)
+        self.result.open_questions += findings.unanswered
+        for summary in findings.summaries:
+            source = self.registry.get(summary.source_id)
+            note = "Flagged as outdated by the research agent"
+            if source and summary.outdated and note not in source.credibility_notes:
+                source.credibility_notes.append(note)
+
+    def _take_academic(self, findings: AcademicFindings) -> None:
+        self._merge(findings.claims, academic_researcher.SPEC.name)
+        papers = {p.source_id: p for p in self.result.academic.papers}
+        papers |= {p.source_id: p for p in academic_researcher.check_papers(findings.papers, self.registry)}
+        self.result.academic = AcademicFindings(
+            papers=list(papers.values()),
+            disagreements=[*self.result.academic.disagreements, *findings.disagreements],
+        )
+
+    def _take_data(self, findings: DataFindings) -> None:
+        points, ids, rejected = data_analyst.check_data_points(
+            findings.data_points, self.result.data_points, self.registry
+        )
+        self.result.data_points += points
+        self.result.calculations += data_analyst.calculate(findings.calculations, self.result.data_points, ids)
+        self.result.trends += findings.trends
+        if rejected:
+            self.state.warn(f"{rejected} number(s) could not be found in their source and were discarded.")
+
+    # --- 3. Verification ---------------------------------------------------------------------
+
+    def _verify(self) -> None:
+        self.state.stage(Stage.VERIFYING)
+        rank = {"high": 0, "medium": 1, "low": 2}
+        claims = sorted(self.result.claims, key=lambda c: rank[c.importance])
+        if claims:
+            # Search for the claims themselves, so checking does not rest on the original sources.
+            queries = [
+                Subtask(agent="data", question=c.text, search_queries=[c.text[:200]])
+                for c in claims[: self.profile.verification_queries]
+            ]
+            self._collect(queries, share=0.95, verification=True)
+        self._check_claims(self.result.claims, with_critic=True)
+
+    def _check_claims(self, claims: list[Claim], with_critic: bool) -> None:
+        specs = [fact_checker.SPEC] if claims else []
+        if with_critic:
+            specs.append(critical_analyst.SPEC)
+        if not specs:
+            return
+        task = f"Question: {self.request.question}\n\n{fact_checker.claims_task(claims)}\n\n" + self._pack(
+            self.registry.all()
+        )
+        outputs = self.manager.run_concurrent(specs, task)
+        fact_checker.adjudicate_all(claims, outputs.get(fact_checker.SPEC.key), self.registry)
+        if outputs.get(fact_checker.SPEC.key):
+            self.checked |= {c.id for c in claims}
+        critique = outputs.get(critical_analyst.SPEC.key)
+        if critique:
+            self.result.critique = critique
+        reported = critical_analyst.check_conflicts(
+            (critique or self.result.critique or CriticalAnalysis()).conflicts, self.registry
+        )
+        self.result.conflicts = [
+            *data_analyst.numeric_conflicts(self.result.data_points),
+            *critical_analyst.claim_conflicts(self.result.claims),
+            *reported,
+        ]
+        self.state.claims(self.result.claims, len(self.checked))
+        self._save()
+
+    # --- 4. Writing, review and revision -----------------------------------------------------
+
+    def _write_and_review(self) -> None:
+        previous: ReportDraft | None = None
+        issues: list[ReviewIssue] = []
+        for attempt in range(self.settings.max_revision_loops + 1):
+            if attempt:
+                self.state.update(revision=attempt)
+                self.state.stage(Stage.REVISING)
+                self._fix_evidence(issues)
+            self.state.stage(Stage.WRITING_AND_REVIEW)
+            try:
+                version, review = self._write_version(attempt + 1, previous, issues)
+            except AgentReplyError as error:
+                if not self.result.versions:
+                    raise ResearchFailed(f"The report could not be written. {error}") from error
+                self.state.warn(f"Revision {attempt} failed, so the earlier version was kept: {error}")
+                return
+            if version.approved or review is None:
+                return
+            previous = version.draft
+            issues = [*quality_reviewer.audit_issues(version.audit), *review.issues]
+        self.state.warn(
+            f"The report did not reach the quality threshold of {self.settings.quality_threshold} within "
+            f"{self.settings.max_revision_loops} revision(s). Read it with care."
+        )
+
+    def _write_version(
+        self, number: int, previous: ReportDraft | None, issues: list[ReviewIssue]
+    ) -> tuple[ReportVersion, QualityReview | None]:
+        brief = report_writer.writing_task(self.result, previous, issues)
+        audit = CitationAuditStep(self.manager, self.result, brief)
+        review: QualityReview | None = None
+        try:
+            replies = self.manager.run_sequence(
+                "write-audit-review",
+                [report_writer.SPEC, audit, quality_reviewer.SPEC],
+                brief,
+            )
+            review = self.manager.read(
+                quality_reviewer.SPEC,
+                replies[quality_reviewer.SPEC.name],
+                f"{report_writer.research_record(self.result)}\n\n{replies[audit.agent_name]}",
+            )
+        except (AgentReplyError, RunStopped) as error:
+            if audit.draft is None:
+                raise
+            # The draft exists but was not reviewed. Keep it, and never imply that it passed.
+            self.state.warn(f"The final quality review did not finish, so this version has no score: {error}")
+
+        score = quality_reviewer.final_score(review, audit.audit) if review else None
+        version = ReportVersion(
+            version=number,
+            draft=audit.draft,
+            audit=audit.audit,
+            review=review,
+            quality_score=score,
+            approved=bool(review and quality_reviewer.is_approved(score, review, self.settings.quality_threshold)),
+        )
+        version.markdown = render_markdown(
+            self.result, version, self.settings.quality_threshold, self.state.progress.warnings
+        )
+        self.result.versions.append(version)
+        self._save()
+        return version, review
+
+    def _fix_evidence(self, issues: list[ReviewIssue]) -> None:
+        """Send evidence problems back to the agents responsible before rewriting."""
+        tasks = [
+            Subtask(agent=i.responsible, question=i.description, search_queries=i.search_queries)
+            for i in issues
+            if i.responsible in RESEARCH_AGENTS and i.search_queries
+        ]
+        before = {c.id for c in self.result.claims}
+        if tasks:
+            sources = self._collect(tasks, share=1.0)
+            if self._readable(sources):
+                self._run_research_agents(list(dict.fromkeys(t.agent for t in tasks)), tasks, sources)
+        if any(i.responsible == "fact_checker" for i in issues):
+            recheck = self.result.claims
+        else:
+            recheck = [c for c in self.result.claims if c.id not in before]
+        if recheck:
+            self.state.stage(Stage.VERIFYING)
+            self._check_claims(recheck, with_critic=False)
+
+    def _save(self) -> None:
+        self.on_save(self.result)

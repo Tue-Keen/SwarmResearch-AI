@@ -1,0 +1,227 @@
+"""Starts, tracks and compares research runs. Used by both the API and the dashboard."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+
+from pydantic import BaseModel
+
+from agents.researcher import same_claim
+from config.logging import configure_logging, redact
+from config.settings import Settings, get_settings
+from database.connection import connect
+from database.repository import Repository, RunSummary
+from models.claim import VerificationStatus
+from models.report import ReportVersion
+from models.research import ResearchRequest, RunStatus, Stage
+from orchestration.agent_manager import AgentManager, LLMFactory, build_llm
+from orchestration.research_workflow import CollectorFactory, ResearchFailed, ResearchWorkflow
+from orchestration.state_manager import RunCancelled, RunGuard, RunStopped, StateManager
+from reports.pdf import markdown_to_pdf
+from tools.academic_search import AcademicSearch
+from tools.citation_manager import SourceRegistry, canonical_url
+from tools.collector import Collector
+from tools.http_client import HttpClient
+from tools.web_search import build_search_provider
+from tools.webpage_extractor import WebpageExtractor
+
+log = logging.getLogger("swarmresearch.service")
+HEARTBEAT_SECONDS = 15
+
+
+class NotConfigured(RuntimeError):
+    """Settings are missing. The message lists them."""
+
+
+class ReportNotReady(LookupError):
+    """The run has no such report version."""
+
+
+class ClaimChange(BaseModel):
+    text: str
+    left_status: VerificationStatus
+    right_status: VerificationStatus
+
+
+class Comparison(BaseModel):
+    left: RunSummary
+    right: RunSummary
+    shared_sources: list[str]
+    left_only_sources: list[str]
+    right_only_sources: list[str]
+    shared_claims: list[ClaimChange]
+    left_only_claims: list[str]
+    right_only_claims: list[str]
+
+
+def default_collector_factory(settings: Settings, http: HttpClient) -> CollectorFactory:
+    def build(registry: SourceRegistry, request: ResearchRequest, state: StateManager, guard: RunGuard) -> Collector:
+        return Collector(
+            registry=registry,
+            web=build_search_provider(settings, http),
+            academic=AcademicSearch.from_settings(settings, http),
+            extractor=WebpageExtractor(http, settings.respect_robots_txt),
+            question=f"{request.topic} {request.question}",
+            preferred=request.preferred_source_types,
+            on_source=state.sources,
+            on_warning=state.warn,
+            should_stop=guard.check,
+        )
+
+    return build
+
+
+class ResearchService:
+    def __init__(
+        self,
+        settings: Settings,
+        repository: Repository | None = None,
+        llm_factory: LLMFactory = build_llm,
+        collector_factory: CollectorFactory | None = None,
+    ):
+        self.settings = settings
+        self.repository = repository or Repository(connect(settings.database_url))
+        self.llm_factory = llm_factory
+        self.http = HttpClient(
+            timeout=settings.http_timeout_seconds,
+            retries=settings.http_retry_attempts,
+            max_bytes=settings.http_max_bytes,
+            contact_email=settings.contact_email,
+        )
+        self.collector_factory = collector_factory or default_collector_factory(settings, self.http)
+        self._pool = ThreadPoolExecutor(settings.max_concurrent_runs, thread_name_prefix="research")
+        self._queued: set[str] = set()
+        self._lock = threading.Lock()
+        self._closed = threading.Event()
+        threading.Thread(target=self._keep_alive, daemon=True, name="heartbeat").start()
+
+    def start(self, request: ResearchRequest) -> str:
+        """Queue a run and return its id straight away."""
+        run_id = self._create(request)
+        self._pool.submit(self._execute, run_id, request)
+        return run_id
+
+    def run_now(self, request: ResearchRequest) -> str:
+        """Run in this thread. For scripts and tests."""
+        run_id = self._create(request)
+        self._execute(run_id, request)
+        return run_id
+
+    def _create(self, request: ResearchRequest) -> str:
+        if problems := self.settings.problems():
+            raise NotConfigured(" ".join(problems))
+        run_id = self.repository.create(request)
+        with self._lock:
+            self._queued.add(run_id)
+        return run_id
+
+    def _execute(self, run_id: str, request: ResearchRequest) -> None:
+        repo = self.repository
+        state = StateManager(lambda progress: repo.save_progress(run_id, progress))
+        workflow = None
+        outcome = {"status": RunStatus.COMPLETED, "stage": Stage.DONE}
+        try:
+            guard = RunGuard(self.settings, state, cancelled=lambda: repo.cancel_requested(run_id))
+            guard.check()
+            manager = AgentManager(
+                self.settings,
+                guard,
+                state,
+                llm_factory=self.llm_factory,
+                on_output=lambda agent, output: repo.save_agent_output(run_id, agent, state.progress.stage, output),
+            )
+            workflow = ResearchWorkflow(
+                self.settings,
+                manager,
+                state,
+                guard,
+                self.collector_factory,
+                on_save=lambda result: repo.save_result(run_id, result),
+            )
+            workflow.run(request)
+        except RunCancelled as error:
+            outcome = {"status": RunStatus.CANCELLED, "error": str(error)}
+        except (ResearchFailed, RunStopped) as error:
+            outcome = {"status": RunStatus.FAILED, "error": str(error)}
+        except Exception as error:
+            log.exception("Run %s failed", run_id)
+            message = redact(str(error), self.settings.secret_values())[:500]
+            outcome = {"status": RunStatus.FAILED, "error": f"{type(error).__name__}: {message}"}
+        finally:
+            with self._lock:
+                self._queued.discard(run_id)
+        state.progress = state.progress.model_copy(update=outcome)
+        final = workflow.result.final if workflow and workflow.result else None
+        repo.finish(run_id, state.progress, final)
+
+    def _keep_alive(self) -> None:
+        """Heartbeats for this process's runs; also notices runs another process abandoned."""
+        while not self._closed.wait(HEARTBEAT_SECONDS):
+            with self._lock:
+                active = list(self._queued)
+            try:
+                for run_id in active:
+                    self.repository.heartbeat(run_id)
+                self.repository.fail_abandoned()
+            except Exception:
+                log.exception("Heartbeat failed")
+
+    def cancel(self, run_id: str) -> bool:
+        return self.repository.request_cancel(run_id)
+
+    def close(self) -> None:
+        self._closed.set()
+        self._pool.shutdown(wait=True, cancel_futures=True)
+        self.http.close()
+
+    def report(self, run_id: str, version: int | None = None) -> ReportVersion:
+        result = self.repository.load_result(run_id)
+        matches = [v for v in result.versions if v.version == version]
+        chosen = result.final if version is None else next(iter(matches), None)
+        if chosen is None:
+            raise ReportNotReady("This run has no such report version.")
+        return chosen
+
+    def export(self, run_id: str, kind: str, version: int | None = None) -> tuple[bytes, str]:
+        """Returns (content, media type) for md, pdf or json."""
+        if kind == "json":
+            data = self.repository.load_result(run_id).model_dump_json(indent=2)
+            return data.encode(), "application/json"
+        report = self.report(run_id, version)
+        if kind == "pdf":
+            return markdown_to_pdf(report.markdown, report.draft.title), "application/pdf"
+        return report.markdown.encode(), "text/markdown; charset=utf-8"
+
+    def compare(self, left_id: str, right_id: str) -> Comparison:
+        left, right = (self.repository.load_result(i) for i in (left_id, right_id))
+        left_urls = {canonical_url(s.url): s.url for s in left.sources}
+        right_urls = {canonical_url(s.url): s.url for s in right.sources}
+        shared, left_only = [], []
+        unmatched = list(right.claims)
+        for claim in left.claims:
+            match = next((c for c in unmatched if same_claim(claim.text, c.text)), None)
+            if match is None:
+                left_only.append(claim.text)
+                continue
+            unmatched.remove(match)
+            shared.append(ClaimChange(text=claim.text, left_status=claim.status, right_status=match.status))
+        return Comparison(
+            left=self.repository.summary(left_id),
+            right=self.repository.summary(right_id),
+            shared_sources=[u for k, u in left_urls.items() if k in right_urls],
+            left_only_sources=[u for k, u in left_urls.items() if k not in right_urls],
+            right_only_sources=[u for k, u in right_urls.items() if k not in left_urls],
+            shared_claims=shared,
+            left_only_claims=left_only,
+            right_only_claims=[c.text for c in unmatched],
+        )
+
+
+@lru_cache(maxsize=1)
+def get_service() -> ResearchService:
+    settings = get_settings()
+    configure_logging(settings)
+    return ResearchService(settings)

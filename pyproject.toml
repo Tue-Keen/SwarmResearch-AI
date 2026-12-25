@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swarmresearch-ai"
+version = "1.0.0"
+description = "Multi-agent research and fact-checking platform built on the Swarms framework"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dynamic = ["dependencies", "optional-dependencies"]
+
+[tool.setuptools]
+packages = [
+    "agents", "api", "api.routes", "app", "app.components", "config", "database",
+    "models", "orchestration", "reports", "services", "tools",
+]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+optional-dependencies.dev = { file = ["requirements-dev.txt"] }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra -m 'not integration'"
+filterwarnings = ["ignore:Pydantic serializer warnings:UserWarning"]
+markers = ["integration: uses real APIs and costs money; run with -m integration"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
+ignore = ["S311", "RUF001", "RUF012", "SIM905"]
+
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "E501", "E402"]
+# Long regular expressions read worse when split.
+"tools/safety.py" = ["E501"]
+"agents/researcher.py" = ["E501"]

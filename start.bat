@@ -1,0 +1,34 @@
+@echo off
+rem Starts the SwarmResearch AI dashboard on Windows. The first start installs everything.
+setlocal
+cd /d "%~dp0"
+
+if not exist .env (
+    copy .env.example .env >nul
+    echo Created .env. Fill in your settings there, save it, then run this again.
+    notepad .env
+    exit /b 1
+)
+
+if not exist .venv\Scripts\python.exe (
+    echo Creating a Python environment...
+    py -3 -m venv .venv 2>nul || python -m venv .venv || goto :failed
+)
+
+if not exist .venv\installed.txt (
+    echo Installing packages. This takes a few minutes, once only...
+    .venv\Scripts\python -m pip install --disable-pip-version-check -r requirements.txt || goto :failed
+    echo done> .venv\installed.txt
+)
+
+echo.
+echo Opening http://localhost:8501 - keep this window open while you use the dashboard.
+start "" /min cmd /c "timeout /t 8 /nobreak >nul & start http://localhost:8501"
+.venv\Scripts\python -m streamlit run app\main.py --server.headless true || goto :failed
+exit /b 0
+
+:failed
+echo.
+echo Something went wrong. The messages above say what. You need Python 3.11 or newer.
+pause
+exit /b 1

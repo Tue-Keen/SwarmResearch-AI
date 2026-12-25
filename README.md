@@ -96,6 +96,9 @@ OPENAI_MODEL=the name shown by "ollama list"
 
 For LM Studio, use `http://localhost:1234/v1` and set `LLM_RESPONSE_FORMAT=json_schema`.
 
+A local server that answers one request at a time makes parallel agents wait their turn, so raise
+`LLM_TIMEOUT_SECONDS` (3600 is reasonable), and set `MAX_RUN_SECONDS=0` on a slow computer.
+
 Small models often struggle here, because every agent reads long source text and must answer in
 strict JSON. Use a model with a context window of at least 32,000 tokens, make sure the server is
 set to use that much, and lower `SOURCE_EXCERPT_CHARS` and the number of sources if it fails.
@@ -114,6 +117,9 @@ A free [OpenAlex](https://openalex.org/) key is worth getting; without one, its 
 streamlit run app/main.py        # dashboard at http://localhost:8501
 uvicorn api.main:app             # API at http://localhost:8000, docs at /docs
 ```
+
+On Windows you can double-click `start.bat` instead: it installs everything the first time, then opens
+the dashboard.
 
 You can run either or both; they share the database. Or use Docker for both:
 

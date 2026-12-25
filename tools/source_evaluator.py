@@ -38,7 +38,7 @@ _USER_CONTENT = re.compile(
     r"(^|\.)(medium\.com|substack\.com|reddit\.com|quora\.com|blogspot\.com|wordpress\.com|"
     r"facebook\.com|x\.com|twitter\.com|linkedin\.com|youtube\.com|tiktok\.com)$"
 )
-_PREPRINT = re.compile(r"arxiv|biorxiv|medrxiv|preprint|ssrn", re.I)
+_PREPRINT = re.compile(r"arxiv|biorxiv|medrxiv|preprint|ssrn|research square|10\.21203/|osf\.io", re.I)
 _PROMOTIONAL = re.compile(r"\b(sponsored|advertorial|press release|buy now|affiliate links?)\b", re.I)
 _STOP = frozenset(
     (
@@ -46,6 +46,20 @@ _STOP = frozenset(
         "there than into about between can could should would"
     ).split()
 )
+
+
+# These weigh many studies, so they answer a question better than any one of them.
+REVIEW = re.compile(r"\b(systematic review|meta-?\s?analy|umbrella review)", re.IGNORECASE)
+
+
+def is_published_review(source: Source) -> bool:
+    """A systematic review or meta-analysis that is neither a preprint nor retracted."""
+    return bool(
+        source.source_type == SourceType.ACADEMIC
+        and REVIEW.search(source.title)
+        and not _PREPRINT.search(f"{urlsplit(source.url).hostname or ''} {source.publisher} {source.doi or ''}")
+        and not any(n.startswith("Retracted") for n in source.credibility_notes)
+    )
 
 
 def classify(url: str) -> tuple[SourceType, bool]:

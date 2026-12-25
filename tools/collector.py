@@ -18,14 +18,11 @@ from tools.academic_search import AcademicSearch
 from tools.citation_manager import SourceRegistry
 from tools.http_client import FetchError
 from tools.safety import wrap_untrusted
-from tools.source_evaluator import classify, evaluate, keywords
+from tools.source_evaluator import REVIEW, classify, evaluate, keywords
 from tools.web_search import SearchHit, SearchProvider
 from tools.webpage_extractor import PageContent, WebpageExtractor
 
 log = logging.getLogger("swarmresearch.collector")
-
-# These weigh many studies, so they answer a question better than any one of them.
-_REVIEW = re.compile(r"\b(systematic review|meta-?\s?analy|umbrella review)", re.IGNORECASE)
 
 
 class Collector:
@@ -40,6 +37,7 @@ class Collector:
         on_source: Callable[[int], None] = lambda n: None,
         on_warning: Callable[[str], None] = lambda m: None,
         should_stop: Callable[[], None] = lambda: None,
+        topic: str = "",
     ):
         self.registry = registry
         self.web = web
@@ -50,6 +48,7 @@ class Collector:
         self.on_source = on_source
         self.on_warning = on_warning
         self.should_stop = should_stop
+        self.topic = topic
         self.queries: list[str] = []
 
     def collect(
@@ -117,6 +116,8 @@ class Collector:
     def _relevance(self, item: SearchHit | Source) -> int:
         """0 to 4, by how many of the question's words the title and text mention, plus 1 for a review.
 
+        A result with none of the topic's words is 0, however many general words it shares.
+
         Coarse, so that among similar results the search engines' own order still counts.
         """
         # Compared by their first letters, so that "improves" matches "improve".
@@ -124,8 +125,12 @@ class Collector:
         text = item.content if isinstance(item, Source) else item.snippet
         if not wanted:
             return 0
-        found = wanted & {w[:6] for w in keywords(f"{item.title} {text}")}
-        return round(4 * len(found) / len(wanted)) + bool(found and _REVIEW.search(item.title))
+        present = {w[:6] for w in keywords(f"{item.title} {text}")}
+        topic = {w[:6] for w in keywords(self.topic)}
+        if topic and not topic & present:
+            return 0
+        found = wanted & present
+        return round(4 * len(found) / len(wanted)) + bool(found and REVIEW.search(item.title))
 
     def _search(self, kind: str, query: str, limit: int) -> list[SearchHit | Source]:
         if kind == "academic":

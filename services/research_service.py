@@ -97,6 +97,7 @@ def default_collector_factory(settings: Settings, http: HttpClient) -> Collector
             on_source=state.sources,
             on_warning=state.warn,
             should_stop=guard.check,
+            topic=request.topic,
         )
 
     return build

@@ -144,3 +144,23 @@ def test_a_preprint_and_its_published_version_are_one_origin(registry):
     assert len(registry.independent_origins(evidence[:2])) == 1
     assert len(registry.independent_origins([evidence[2], evidence[0]])) == 1
     assert len(registry.independent_origins(evidence)) == 2
+
+
+@pytest.mark.parametrize(
+    ("title", "publisher", "category", "expected"),
+    [
+        ("Bridges: A Systematic Review", "Journal", ClaimCategory.SCIENTIFIC, S.VERIFIED),
+        ("A meta-analysis of bridges", "Journal", ClaimCategory.HEALTH, S.VERIFIED),
+        ("Bridges: A Systematic Review", "Research Square preprint", ClaimCategory.SCIENTIFIC, S.PARTIALLY_VERIFIED),
+        ("Bridges: A Systematic Review", "Journal", ClaimCategory.LEGAL, S.PARTIALLY_VERIFIED),
+        ("Bridges in one town", "Journal", ClaimCategory.SCIENTIFIC, S.PARTIALLY_VERIFIED),
+    ],
+)
+def test_one_published_systematic_review_can_carry_a_scientific_claim(registry, title, publisher, category, expected):
+    paper = make_source(
+        "https://doi.org/10.1/r", TEXT, title=title, publisher=publisher, source_type=SourceType.ACADEMIC
+    )
+    registry.add(paper)
+    claim = check(registry, S.VERIFIED, ["S1"], category)
+    assert claim.status == expected
+    assert ("Rests on one systematic review" in claim.flags) == (expected == S.VERIFIED)

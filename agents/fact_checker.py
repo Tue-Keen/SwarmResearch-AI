@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from agents.base import AgentSpec
-from models.claim import HIGH_STAKES, Claim, VerificationStatus
+from models.claim import HIGH_STAKES, Claim, ClaimCategory, VerificationStatus
 from models.research import FactCheckOutput, Verdict
 from models.source import ContentStatus
 from tools.citation_manager import SourceRegistry
+from tools.source_evaluator import is_published_review
 
 SPEC = AgentSpec(
     key="fact_checker",
@@ -15,7 +16,8 @@ SPEC = AgentSpec(
     instructions="""
 Give a verdict on every claim listed. Read the sources yourself; do not trust the claim's own
 wording. Check that the quoted passage supports the whole claim, including its numbers, dates and
-scope, and look for independent support and for evidence against it. Statuses:
+scope. Then look in every other source for a passage that supports or contradicts the same
+finding, even in different words, and quote each one you find. Statuses:
 - VERIFIED: sources directly support the whole claim
 - PARTIALLY_VERIFIED: part is supported, or the support is thin or indirect
 - CONTRADICTED: credible evidence conflicts with it
@@ -69,6 +71,10 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
     origins = registry.independent_origins(solid)
     primary = any(registry.get(e.source_id).is_primary for e in solid)
     S = VerificationStatus
+    # A systematic review already weighs independent studies against each other.
+    reviewed = claim.category in (ClaimCategory.SCIENTIFIC, ClaimCategory.HEALTH) and any(
+        is_published_review(registry.get(e.source_id)) for e in solid
+    )
 
     if status in (S.VERIFIED, S.PARTIALLY_VERIFIED) and not supports:
         status = S.UNVERIFIED
@@ -76,10 +82,10 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
     if status == S.VERIFIED and against:
         status = S.PARTIALLY_VERIFIED
         reasons.append("some located evidence contradicts it")
-    if status == S.VERIFIED and claim.category in HIGH_STAKES and len(origins) < 2:
+    if status == S.VERIFIED and claim.category in HIGH_STAKES and len(origins) < 2 and not reviewed:
         status = S.PARTIALLY_VERIFIED
         reasons.append(f"{claim.category.replace('_', ' ')} claims need two independent sources whose text was read")
-    elif status == S.VERIFIED and not primary and len(origins) < 2:
+    elif status == S.VERIFIED and not primary and len(origins) < 2 and not reviewed:
         status = S.PARTIALLY_VERIFIED
         reasons.append("it rests on one secondary source or on search excerpts")
     if status == S.CONTRADICTED and not against:
@@ -89,6 +95,8 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
         status = S.UNVERIFIED
         reasons.append("no located evidence shows that it has been superseded")
 
+    if status == S.VERIFIED and len(origins) < 2 and reviewed:
+        claim.flags = list(dict.fromkeys([*claim.flags, "Rests on one systematic review"]))
     claim.status = status
     claim.explanation = verdict.explanation.strip() or "No explanation given."
     if reasons:

@@ -18,7 +18,8 @@ Language models invent sources, quotes and numbers. Here, plain code checks for 
 - **Numbers** are matched to their source, and arithmetic is done by code. Numbers in the report
   that match no source are flagged and cap its score.
 - **"Verified"** has minimum requirements. Health, financial, scientific, political, legal and
-  breaking-news claims need two independent sources whose text was actually read.
+  breaking-news claims need two independent sources whose text was actually read. For scientific and
+  health claims, one published systematic review is enough, and the claim is marked as resting on it.
 - **Code can lower** a claim's status or a report's score, and never raises one.
 - **Failures are shown.** An unreadable page, a failed agent or a missing review appears in the report.
 

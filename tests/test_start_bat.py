@@ -45,7 +45,7 @@ def test_launcher_reaches_the_dashboard(tmp_path, monkeypatch, existing):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="runs the real batch file")
-@pytest.mark.parametrize("key", ["tvly-dev-abc123_DEF-456", "not a key"])
+@pytest.mark.parametrize("key", ["tvly-dev-abc123_DEF-456", "not a key", "tvly-your-key-here"])
 def test_web_search_setup(tmp_path, key):
     (tmp_path / "config").mkdir()
     shutil.copy(ROOT / "web-search.bat", tmp_path)
@@ -55,7 +55,7 @@ def test_web_search_setup(tmp_path, key):
         ["cmd", "/c", "web-search.bat"], cwd=tmp_path, input=f"{key}\r\n\r\n".encode(), capture_output=True, timeout=120
     )
     settings = (tmp_path / ".env").read_text(encoding="utf-8").splitlines()
-    if key.startswith("tvly-"):
+    if key.startswith("tvly-dev"):
         assert f"SEARCH_API_KEY={key}" in settings and "SEARCH_PROVIDER=tavily" in settings, done.stdout
         assert "SEARCH_API_KEY=" not in settings and "SEARCH_PROVIDER=none" not in settings
         assert settings[0].startswith("# Settings for") and "OPENAI_MODEL=google/gemma-4-e4b" in settings

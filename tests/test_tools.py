@@ -540,3 +540,25 @@ def test_a_title_covering_the_whole_topic_beats_one_covering_most_of_it(make_htt
     collector = Collector(SourceRegistry(1), None, academic, WebpageExtractor(http), topic, [], topic=topic)
     [paper] = collector.collect([Subtask(agent="academic", question="q")], 1, 3)
     assert paper.title.startswith("Quantization")
+
+
+def test_the_example_key_is_not_used(make_settings):
+    settings = make_settings(search_api_key="tvly-your-key-here")
+    assert not settings.web_search_ready
+    assert any("example text" in notice for notice in settings.notices())
+
+
+def test_a_refused_search_key_is_explained(make_http, make_settings):
+    http = make_http(lambda r: httpx.Response(401))
+    settings, warnings = make_settings(), []
+    collector = Collector(
+        SourceRegistry(1),
+        build_search_provider(settings, http),
+        AcademicSearch([]),
+        WebpageExtractor(http),
+        "q",
+        [],
+        on_warning=warnings.append,
+    )
+    collector.collect([Subtask(agent="primary", question="q")], 1, 3)
+    assert "did not accept SEARCH_API_KEY" in warnings[0]

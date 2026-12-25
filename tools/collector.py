@@ -148,6 +148,8 @@ class Collector:
             return [hit for hit in self.web.search(query, limit) if _is_web_address(hit.url)] if self.web else []
         except (FetchError, AttributeError, KeyError, TypeError, ValueError) as error:
             reason = error if isinstance(error, FetchError) else "unexpected response"
+            if isinstance(error, FetchError) and error.status in (401, 403):
+                reason = "it did not accept SEARCH_API_KEY. Check the key in the settings file"
             self.on_warning(f"{self.web.name} search failed: {reason}")
             return []
 

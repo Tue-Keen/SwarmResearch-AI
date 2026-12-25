@@ -1,6 +1,6 @@
 # Used by web-search.bat. Reads the key from the environment, so it never appears in a command line.
 $key = "$env:TAVILY_KEY".Trim().Trim('"')
-if ($key -notmatch '^tvly-[A-Za-z0-9_-]{8,}$') {
+if ($key -notmatch '^tvly-[A-Za-z0-9_-]{8,}$' -or $key -match 'your-key') {
     Write-Host "That does not look like a Tavily key, so nothing was changed. It should start with tvly-"
     exit 1
 }

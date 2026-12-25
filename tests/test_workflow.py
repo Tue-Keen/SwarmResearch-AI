@@ -209,7 +209,7 @@ def test_no_sources_means_no_report(make_service, request_, model, web):
     service = make_service(academic_providers="none")
     run, result = finish(service, request_)
     assert run.status == RunStatus.FAILED and not result.versions
-    assert "No readable sources" in run.progress.error and "401" in run.progress.error
+    assert "No readable sources" in run.progress.error and "did not accept SEARCH_API_KEY" in run.progress.error
     assert model.count("Research Report Writer") == 0
 
 

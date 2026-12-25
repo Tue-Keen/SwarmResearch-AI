@@ -104,12 +104,17 @@ class Settings(BaseSettings):
         return self.openai_model
 
     @property
+    def search_key_is_example(self) -> bool:
+        """The example text from the instructions was copied in place of a real key."""
+        return "your-key" in self.search_api_key.get_secret_value().lower().replace(" ", "-")
+
+    @property
     def web_search_ready(self) -> bool:
         if self.search_provider == "none":
             return False
         if self.search_provider == "searxng":
             return bool(self.searxng_url)
-        return bool(self.search_api_key.get_secret_value())
+        return bool(self.search_api_key.get_secret_value()) and not self.search_key_is_example
 
     def problems(self) -> list[str]:
         """Configuration errors that stop research from starting."""
@@ -127,7 +132,9 @@ class Settings(BaseSettings):
     def notices(self) -> list[str]:
         """Limitations worth showing that do not stop research."""
         found = []
-        if not self.web_search_ready:
+        if self.search_key_is_example and not self.web_search_ready:
+            found.append("SEARCH_API_KEY holds the example text, not a real key, so web search is off.")
+        elif not self.web_search_ready:
             found.append("Web search is not configured; only academic databases will be searched.")
         if "openalex" in self.academic_provider_list and not self.openalex_api_key.get_secret_value():
             found.append("OPENALEX_API_KEY is not set; OpenAlex allows very little use without it.")

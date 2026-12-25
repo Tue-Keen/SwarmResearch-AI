@@ -5,8 +5,8 @@
 *.db
 *.db-shm
 *.db-wal
-data/
-agent_workspace/
+/data/
+/agent_workspace/
 
 __pycache__/
 *.py[cod]

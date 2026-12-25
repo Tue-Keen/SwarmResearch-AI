@@ -1,0 +1,16 @@
+```json
+{
+  "title": "Comparison of Spaced Repetition Versus Massed Study for Long-Term Memory",
+  "executive_summary": "Evidence suggests that spaced repetition may lead to better long-term recall compared to massed study, as one study reported a recall of 64% for the spaced group versus 41% for the massed group after 30 days [S1]. However, other research indicates that spaced practice may offer no advantage when tested on the same day [S2].",
+  "key_findings": [
+    {"statement": "After 30 days, a spaced study group recalled 64% of words and a massed study group recalled 41% [S1].", "label": "verified_fact", "claim_ids": ["C1"]},
+    {"statement": "In 86 adults, spaced practice gave no advantage on a test taken the same day [S2].", "label": "verified_fact", "claim_ids": ["C2"]}
+  ],
+  "supporting_evidence": "One study involving 120 students reported that \"After 30 days, the spaced group recalled 64% of the words and the massed group recalled 41%\" [S1]. Furthermore, another study noted that \"In 86 adults, spaced practice gave no advantage on a test taken the same day\" [S2].",
+  "statistical_analysis": "No specific statistical analyses were provided in the research record.",
+  "conflicting_evidence": "The evidence presents a contrast regarding the timing of advantage. One finding suggests a benefit for spaced study over massed study after a 30-day interval [S1], while another suggests no advantage for spaced practice on a same-day test [S2].",
+  "critical_analysis": "The evidence suggests that the effectiveness of spaced repetition might be dependent on the time frame of assessment. The record does not provide enough information to draw a definitive conclusion regarding the superiority of one method over the other across all conditions.",
+  "limitations": "The research record does not contain any information regarding whether spacing works for all ages [C3]. The findings are based on specific study populations (e.g., 120 students [S1] or 86 adults [S2]).",
+  "conclusions": "While one study indicated that spaced study resulted in higher long-term recall (64% vs. 41% after 30 days) [S1], another study found no advantage for spaced practice when tested immediately [S2]. Therefore, the impact of spacing appears context-dependent."
+}
+```

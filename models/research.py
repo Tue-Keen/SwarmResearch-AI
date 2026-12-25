@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
@@ -91,6 +92,8 @@ class RunProgress(BaseModel):
     claims_checked: int = 0
     claims_verified: int = 0
     revision: int = 0
+    started_at: datetime | None = None
+    stage_started_at: datetime | None = None
     llm_calls: int = 0
     tokens_used: int = 0
     cost_usd: float = 0

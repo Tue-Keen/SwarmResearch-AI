@@ -10,18 +10,24 @@ from services.research_service import ResearchService
 
 def render(service: ResearchService) -> None:
     st.title("Compare runs")
-    runs = [r for r in service.repository.list_runs(200) if r.status.finished]
+    runs = service.repository.list_runs(200, reports_only=True)
     if len(runs) < 2:
-        st.info("Finish at least two runs to compare them.")
+        st.info("You need at least two runs with a report to compare them.")
         return
+    by_id = {r.id: r for r in runs}
     columns = st.columns(2)
 
-    def label(run) -> str:
-        return f"{run.topic} · {when(run.created_at)}"
+    def label(run_id: str) -> str:
+        run = by_id[run_id]
+        score = "not scored" if run.quality_score is None else f"{run.quality_score}/100"
+        return f"{run.topic} · {score} · {when(run.created_at)}"
 
-    left = columns[0].selectbox("First run", runs, format_func=label)
-    right = columns[1].selectbox("Second run", [r for r in runs if r.id != left.id], format_func=label)
-    result = service.compare(left.id, right.id)
+    left = columns[0].selectbox("First run", list(by_id), format_func=label, key="compare_left")
+    right = columns[1].selectbox("Second run", list(by_id), index=1, format_func=label, key="compare_right")
+    if left == right:
+        st.warning("Choose two different runs.")
+        return
+    result = service.compare(left, right)
     for column, run, only in (
         (columns[0], result.left, result.left_only_sources),
         (columns[1], result.right, result.right_only_sources),

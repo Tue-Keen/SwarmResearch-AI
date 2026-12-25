@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -86,3 +87,56 @@ def test_dashboard_and_api_share_one_service_factory():
     from app import dashboard
 
     assert dashboard.get_service is module.get_service
+
+
+def button(page: AppTest, label: str):
+    return next(b for b in page.button if b.label == label)
+
+
+def test_run_again_fills_the_form(make_service, open_page, request_):
+    service = make_service()
+    page = open_page(service, view="run", run=service.run_now(request_.model_copy(update={"max_sources": 7})))
+    button(page, "Run again").click().run()
+    assert page.text_input[0].value == request_.topic and page.text_area[0].value == request_.question
+    assert page.number_input[0].value == 7
+
+
+def test_a_failed_run_can_be_resumed_from_its_page(make_service, open_page, request_, model):
+    normal = model.replies["Research Report Writer"]
+    model.replies["Research Report Writer"] = lambda p, n: RuntimeError("Connection error.")
+    service = make_service()
+    run_id = service.run_now(request_)
+    page = open_page(service, view="run", run=run_id)
+    assert "Check that the server is running" in text(page) and "AgentReplyError" not in text(page)
+    model.replies["Research Report Writer"] = normal
+    button(page, "Resume").click().run()
+    deadline = time.monotonic() + 20
+    while not service.repository.summary(run_id).status.finished and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert service.repository.summary(run_id).approved
+
+
+def test_cancelling_is_visible(make_service, open_page, request_):
+    service = make_service()
+    run_id = service.repository.create(request_)
+    service.repository.request_cancel(run_id)
+    page = open_page(service, view="run", run=run_id)
+    assert "Cancelling" in text(page) and button(page, "Cancel").disabled
+
+
+def test_history_search_reaches_old_runs(make_service, open_page, request_):
+    service = make_service()
+    service.repository.create(request_.model_copy(update={"topic": "100% of lighthouses"}))
+    for number in range(25):
+        service.repository.create(request_.model_copy(update={"topic": f"Topic {number}"}))
+    page = open_page(service)
+    assert "lighthouses" not in text(page)
+    page.text_input[0].input("100% OF light").run()
+    assert "lighthouses" in text(page) and "Topic 1" not in text(page)
+
+
+def test_an_unreviewed_report_is_not_called_failed(make_service, open_page, request_, model):
+    model.replies["Final Quality Reviewer"] = lambda p, n: RuntimeError("down")
+    service = make_service()
+    shown = text(open_page(service, view="run", run=service.run_now(request_)))
+    assert "review did not finish" in shown and "did not pass" not in shown

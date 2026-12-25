@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timedelta
 
 from pydantic import BaseModel
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, exists, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from database.connection import AgentOutputRow, ClaimRow, ReportRow, RunRow, SourceRow, now
@@ -34,6 +34,7 @@ class RunSummary(BaseModel):
     finished_at: datetime | None
     quality_score: int | None
     approved: bool
+    cancelling: bool
     progress: RunProgress
 
 
@@ -69,9 +70,20 @@ class Repository:
         with self._sessions() as db:
             return _summary(self._run(db, run_id))
 
-    def list_runs(self, limit: int = 50, offset: int = 0) -> list[RunSummary]:
+    def list_runs(
+        self, limit: int = 50, offset: int = 0, search: str = "", reports_only: bool = False
+    ) -> list[RunSummary]:
+        """Newest first. ``search`` looks in the topic and the question."""
+        query = select(RunRow).order_by(RunRow.created_at.desc(), RunRow.id).limit(limit).offset(offset)
+        if search.strip():
+            question = RunRow.request["question"].as_string()
+            term = search.strip()
+            query = query.where(
+                or_(RunRow.topic.icontains(term, autoescape=True), question.icontains(term, autoescape=True))
+            )
+        if reports_only:
+            query = query.where(exists().where(ReportRow.run_id == RunRow.id))
         with self._sessions() as db:
-            query = select(RunRow).order_by(RunRow.created_at.desc(), RunRow.id).limit(limit).offset(offset)
             return [_summary(row) for row in db.scalars(query)]
 
     def delete(self, run_id: str) -> None:
@@ -217,5 +229,6 @@ def _summary(row: RunRow) -> RunSummary:
         finished_at=row.finished_at,
         quality_score=row.quality_score,
         approved=row.approved,
+        cancelling=row.cancel_requested and not RunStatus(row.status).finished,
         progress=RunProgress(**row.progress),
     )

@@ -208,7 +208,7 @@ class AgentManager:
         try:
             messages = workflow.run(task)
         except Exception as error:
-            raise self._failure(name, error) from error
+            raise self._failure("writing step", error) from error
         return {m["role"]: m["content"] for m in messages}
 
     def read(self, spec: AgentSpec, raw: Any, task: str) -> Any:
@@ -228,7 +228,11 @@ class AgentManager:
             try:
                 output = parse_reply(self.create(spec).run(retry), spec.output)
             except AgentReplyError as second:
-                raise AgentReplyError(f"the reply was not valid ({second})") from second
+                name = spec.name.replace("-", " ")
+                raise AgentReplyError(
+                    f"The {name} did not answer in the required format, even when asked again. A larger model, "
+                    f"or another LLM_RESPONSE_FORMAT, usually fixes this. Details: {second}"
+                ) from second
             except Exception as error:
                 raise self._failure(spec, error) from error
         self.on_output(spec.name, output.model_dump_json())
@@ -241,7 +245,7 @@ class AgentManager:
         if isinstance(error, (RunStopped, AgentReplyError)):
             return error
         name = who if isinstance(who, str) else who.name.replace("-", " ")
-        return AgentReplyError(f"{name}: {self._explain(str(error))}")
+        return AgentReplyError(f"The {name} could not finish. {self._explain(str(error))}")
 
     def _explain(self, detail: str) -> str:
         hint = advice(detail, self.settings)

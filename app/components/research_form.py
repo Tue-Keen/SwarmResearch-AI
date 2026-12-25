@@ -17,6 +17,25 @@ DEPTH_HELP = (
 )
 
 
+def prefill(request: ResearchRequest) -> None:
+    """Fill the form with an earlier request."""
+    st.session_state["form_topic"] = request.topic
+    st.session_state["form_question"] = request.question
+    st.session_state["form_depth"] = request.depth
+    st.session_state["form_length"] = request.report_length
+    st.session_state["form_kinds"] = list(request.preferred_source_types)
+    st.session_state["form_sources"] = request.max_sources
+
+
+def _defaults(depths: list[Depth], ceiling: int) -> None:
+    """Fill what is missing, and correct what the current settings no longer allow."""
+    state = st.session_state
+    if state.get("form_depth") not in depths:
+        state["form_depth"] = depths[-1] if "form_depth" in state else depths[min(1, len(depths) - 1)]
+    state.setdefault("form_length", "medium")
+    state["form_sources"] = min(state.get("form_sources", 12), ceiling)
+
+
 def render(service: ResearchService, go: Callable[..., None]) -> None:
     settings = service.settings
     st.title("New research")
@@ -24,10 +43,17 @@ def render(service: ResearchService, go: Callable[..., None]) -> None:
     if not ready:
         st.warning("Research cannot start until the problems listed under System status are fixed.")
     depths = list(Depth)[: list(Depth).index(Depth(settings.max_research_depth)) + 1]
+    ceiling = settings.max_research_sources
+    _defaults(depths, ceiling)
+    if settings.max_run_seconds:
+        st.caption(
+            f"A run stops after {settings.max_run_seconds // 60} minutes (MAX_RUN_SECONDS); 0 removes the limit."
+        )
     with st.form("new-research"):
-        topic = st.text_input("Topic", max_chars=200, placeholder="Remote work and productivity")
+        topic = st.text_input("Topic", key="form_topic", max_chars=200, placeholder="Remote work and productivity")
         question = st.text_area(
             "Research question",
+            key="form_question",
             max_chars=2000,
             placeholder="Does working from home raise or lower productivity, and for which kinds of work?",
         )
@@ -35,20 +61,22 @@ def render(service: ResearchService, go: Callable[..., None]) -> None:
         depth = left.selectbox(
             "Research depth",
             depths,
-            index=min(1, len(depths) - 1),
+            key="form_depth",
             format_func=lambda d: d.capitalize(),
             help=DEPTH_HELP,
         )
-        length = right.selectbox("Report length", ["short", "medium", "long"], index=1, format_func=str.capitalize)
+        length = right.selectbox(
+            "Report length", ["short", "medium", "long"], key="form_length", format_func=str.capitalize
+        )
         kinds = left.multiselect(
             "Preferred source types",
             list(SourceType),
+            key="form_kinds",
             format_func=lambda t: t.capitalize(),
             placeholder="No preference",
             help="Preferred types are read first; others are still used.",
         )
-        ceiling = settings.max_research_sources
-        limit = right.number_input("Maximum number of sources", 1, ceiling, min(12, ceiling))
+        limit = right.number_input("Maximum number of sources", 1, ceiling, key="form_sources")
         submitted = st.form_submit_button("Start research", type="primary", disabled=not ready)
     if not submitted:
         return

@@ -40,8 +40,9 @@ def list_runs(
     service: Service,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    search: Annotated[str, Query(max_length=200)] = "",
 ) -> list[RunSummary]:
-    return service.repository.list_runs(limit, offset)
+    return service.repository.list_runs(limit, offset, search)
 
 
 @router.get("/compare")

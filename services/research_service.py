@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import lru_cache
 
 from pydantic import BaseModel
@@ -18,7 +18,7 @@ from database.connection import connect
 from database.repository import Repository, RunSummary
 from models.claim import VerificationStatus
 from models.report import ReportVersion, ResearchResult
-from models.research import ResearchRequest, RunStatus, Stage
+from models.research import ResearchRequest, RunProgress, RunStatus, Stage
 from orchestration.agent_manager import AgentManager, LLMFactory, build_llm
 from orchestration.research_workflow import CollectorFactory, ResearchFailed, ResearchWorkflow
 from orchestration.state_manager import RunCancelled, RunGuard, RunStopped, StateManager
@@ -123,6 +123,7 @@ class ResearchService:
         self.collector_factory = collector_factory or default_collector_factory(settings, self.http)
         self._pool = ThreadPoolExecutor(settings.max_concurrent_runs, thread_name_prefix="research")
         self._queued: set[str] = set()
+        self._jobs: dict[str, Future] = {}
         self._lock = threading.Lock()
         self._closing = threading.Event()
         self._closed = threading.Event()
@@ -131,19 +132,27 @@ class ResearchService:
     def start(self, request: ResearchRequest) -> str:
         """Queue a run and return its id straight away."""
         run_id = self._create(request)
-        self._pool.submit(self._execute, run_id, request)
+        self._submit(run_id, request)
         return run_id
+
+    def _submit(self, run_id: str, request: ResearchRequest, saved: ResearchResult | None = None) -> None:
+        job = self._pool.submit(self._execute, run_id, request, saved)
+        with self._lock:
+            if run_id in self._queued:
+                self._jobs[run_id] = job
 
     def resume(self, run_id: str) -> None:
         """Continue a failed or cancelled run after its last finished step."""
         if problems := self.settings.problems():
             raise NotConfigured(" ".join(problems))
         saved = self.repository.load_result(run_id)
-        if not self.repository.reopen(run_id):
+        with self._lock:
+            active = run_id in self._queued
+        if active or not self.repository.reopen(run_id):
             raise NotResumable("Only a failed or cancelled run can be resumed.")
         with self._lock:
             self._queued.add(run_id)
-        self._pool.submit(self._execute, run_id, saved.request, saved)
+        self._submit(run_id, saved.request, saved)
 
     def run_now(self, request: ResearchRequest) -> str:
         """Run in this thread. For scripts and tests."""
@@ -214,13 +223,14 @@ class ResearchService:
             outcome = {"status": RunStatus.CANCELLED, "error": str(error)}
         except (ResearchFailed, RunStopped) as error:
             outcome = {"status": RunStatus.FAILED, "error": str(error)}
+        except AgentReplyError as error:
+            outcome = {"status": RunStatus.FAILED, "error": str(error)}
         except Exception as error:
             log.exception("Run %s failed", run_id)
             message = redact(str(error), self.settings.secret_values())[:500]
             outcome = {"status": RunStatus.FAILED, "error": f"{type(error).__name__}: {message}"}
         finally:
-            with self._lock:
-                self._queued.discard(run_id)
+            self._forget(run_id)
         state.progress = state.progress.model_copy(update=outcome)
         final = workflow.result.final if workflow and workflow.result else None
         repo.finish(run_id, state.progress, final)
@@ -237,8 +247,23 @@ class ResearchService:
             except Exception:
                 log.exception("Heartbeat failed")
 
+    def _forget(self, run_id: str) -> None:
+        with self._lock:
+            self._queued.discard(run_id)
+            self._jobs.pop(run_id, None)
+
     def cancel(self, run_id: str) -> bool:
-        return self.repository.request_cancel(run_id)
+        """Stop a run: at once if it is still waiting, otherwise after the current model call."""
+        if not self.repository.request_cancel(run_id):
+            return False
+        with self._lock:
+            job = self._jobs.get(run_id)
+        if job and job.cancel():
+            self._forget(run_id)
+            saved = self.repository.load_result(run_id)
+            progress = RunProgress(status=RunStatus.CANCELLED, error="The run was cancelled before it started.")
+            self.repository.finish(run_id, progress, saved.final)
+        return True
 
     def close(self) -> None:
         """Stop runs at their next step and record them as cancelled. Queued runs stop at once."""

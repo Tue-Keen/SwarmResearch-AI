@@ -81,7 +81,9 @@ def _headline(service: ResearchService, run: RunSummary, result: ResearchResult,
     cells[1].metric("Verified claims", sum(c.status == S.VERIFIED for c in result.claims))
     cells[2].metric("Sources", len(result.sources))
     cells[3].metric("Conflicts found", len(result.conflicts))
-    if not version.approved:
+    if version.quality_score is None:
+        st.warning("The quality review did not finish, so this report has no score. Read it with care.")
+    elif not version.approved:
         st.warning(
             f"This report did not pass the quality review (threshold {service.settings.quality_threshold}). "
             "Read it with care."
@@ -214,15 +216,15 @@ def _sources(result: ResearchResult) -> None:
     rows = [
         {
             "ID": s.id,
+            "Score": s.score.overall if s.score else None,
             "Title": s.title,
+            "Notes": "; ".join(s.credibility_notes),
             "Link": s.url,
             "Publisher": s.publisher,
             "Date": (s.published_at or "Unknown")[:10],
             "Type": s.source_type.capitalize(),
             "Kind": "Primary" if s.is_primary else "Secondary",
             "Text read": s.content_status.replace("_", " ").capitalize(),
-            "Credibility": s.score.overall if s.score else None,
-            "Notes": "; ".join(s.credibility_notes),
         }
         for s in result.sources
     ]
@@ -232,7 +234,9 @@ def _sources(result: ResearchResult) -> None:
         width="stretch",
         column_config={
             "Link": st.column_config.LinkColumn(display_text="Open"),
-            "Credibility": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d"),
+            "Score": st.column_config.NumberColumn("Credibility", format="%d / 100", width="small"),
+            "Title": st.column_config.TextColumn(width="medium"),
+            "Notes": st.column_config.TextColumn("Why", width="large"),
         },
     )
 

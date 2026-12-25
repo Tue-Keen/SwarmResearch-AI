@@ -98,7 +98,7 @@ For LM Studio, copy [config/lmstudio.example.ini](config/lmstudio.example.ini) t
 model named there with the context length given there, and start the local server.
 
 A local server that answers one request at a time makes parallel agents wait their turn, so raise
-`LLM_TIMEOUT_SECONDS` (3600 is reasonable), and set `MAX_RUN_SECONDS=0` on a slow computer.
+`LLM_TIMEOUT_SECONDS` (3600 is reasonable), and set `MAX_RUN_SECONDS=0` and `MAX_CONCURRENT_RUNS=1` on a slow computer.
 
 Small models often struggle here, because every agent reads long source text and must answer in
 strict JSON. Use a model with a context window of at least 32,000 tokens, make sure the server is
@@ -123,6 +123,8 @@ On Windows you can double-click `start.bat` instead: it sets up the settings fil
 the dashboard.
 
 Use **Test the model** in the sidebar before the first run.
+
+If a run fails, is cancelled or the computer restarts, **Resume** continues after the last finished step.
 
 You can run either or both; they share the database. Or use Docker for both:
 

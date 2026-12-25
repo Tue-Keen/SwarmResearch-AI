@@ -5,9 +5,10 @@ from __future__ import annotations
 import streamlit as st
 
 from app.components import comparison, monitor, research_form, results
-from app.components.common import STATUS_TEXT, when
+from app.components.common import STATUS_TEXT, status_text, when
 from database.repository import RunNotFound, RunSummary
-from services.research_service import ResearchService, get_service
+from models.research import RunStatus
+from services.research_service import NotConfigured, NotResumable, ResearchService, get_service
 
 
 def go(view: str, run_id: str | None = None) -> None:
@@ -17,12 +18,21 @@ def go(view: str, run_id: str | None = None) -> None:
         st.query_params["run"] = run_id
 
 
+PAGE = 20
+
+
 def render() -> None:
     st.set_page_config(page_title="SwarmResearch AI", page_icon=":material/travel_explore:", layout="wide")
     service = get_service()
     view = st.query_params.get("view", "home")
     run_id = st.query_params.get("run")
-    _sidebar(service)
+    with st.sidebar:
+        _system_status(service)
+    # In the page rather than the sidebar, which stays open over the page on a phone.
+    with st.container(horizontal=True):
+        st.button("New research", icon=":material/add:", type="primary", on_click=go, args=("new",))
+        st.button("All research", icon=":material/history:", on_click=go, args=("home",))
+        st.button("Compare runs", icon=":material/compare_arrows:", on_click=go, args=("compare",))
     if view == "new":
         research_form.render(service, go)
     elif view == "compare":
@@ -31,16 +41,6 @@ def render() -> None:
         _run_page(service, run_id)
     else:
         _home(service)
-
-
-def _sidebar(service: ResearchService) -> None:
-    with st.sidebar:
-        st.subheader("SwarmResearch AI")
-        st.button("New research", icon=":material/add:", type="primary", width="stretch", on_click=go, args=("new",))
-        st.button("All research", icon=":material/history:", width="stretch", on_click=go, args=("home",))
-        st.button("Compare runs", icon=":material/compare_arrows:", width="stretch", on_click=go, args=("compare",))
-        st.divider()
-        _system_status(service)
 
 
 def _system_status(service: ResearchService) -> None:
@@ -69,20 +69,28 @@ def _home(service: ResearchService) -> None:
         "A team of AI agents plans the research, reads sources, checks each claim against them, "
         "and writes a cited report."
     )
-    runs = service.repository.list_runs(200)
-    if not runs:
+    if not service.repository.list_runs(1):
         st.info("No research yet. Choose **New research** to start.")
         return
-    needle = st.text_input("Search your research", placeholder="Topic or question", key="history_search").lower()
-    shown = [r for r in runs if needle in f"{r.topic} {r.question}".lower()]
-    recent, older = (shown[:5], shown[5:]) if not needle else (shown, [])
-    st.subheader("Recent research" if not needle else f"Matches ({len(shown)})")
-    for run in recent:
+    search = st.text_input("Search your research", placeholder="Topic or question", key="history_search")
+    _run_list(service, search)
+
+
+@st.fragment(run_every=5)
+def _run_list(service: ResearchService, search: str) -> None:
+    shown = st.session_state.setdefault("runs_shown", PAGE)
+    runs = service.repository.list_runs(shown + 1, search=search)
+    if not runs:
+        st.write("No research matches that search.")
+    if not search and runs:
+        st.subheader("Recent research")
+    for index, run in enumerate(runs[:shown]):
+        if index == 5 and not search:
+            st.subheader("Research history")
         _run_card(run)
-    if older:
-        st.subheader("Research history")
-        for run in older:
-            _run_card(run)
+    if len(runs) > shown and st.button("Show more"):
+        st.session_state["runs_shown"] = shown + PAGE
+        st.rerun(scope="fragment")
 
 
 def _run_card(run: RunSummary) -> None:
@@ -91,8 +99,10 @@ def _run_card(run: RunSummary) -> None:
         text.markdown(f"**{_plain(run.topic)}**")
         text.write(_plain(run.question))
         score = f" · Quality {run.quality_score}/100" if run.quality_score is not None else ""
-        text.caption(f"{STATUS_TEXT[run.status]} · {when(run.created_at)} · {run.depth}{score}")
-        action.button("Open", key=f"open-{run.id}", width="stretch", on_click=go, args=("run", run.id))
+        text.caption(f"{status_text(run)} · {when(run.created_at)} · {run.depth}{score}")
+        if action.button("Open", key=f"open-{run.id}", width="stretch"):
+            go("run", run.id)
+            st.rerun(scope="app")
 
 
 def _plain(text: str) -> str:
@@ -116,4 +126,22 @@ def _run_page(service: ResearchService, run_id: str) -> None:
     st.caption(f"{STATUS_TEXT[run.status]} · started {when(run.created_at)} · {run.depth}")
     if run.progress.error:
         st.error(run.progress.error)
+    _next_steps(service, run)
     results.render(service, run, go)
+
+
+def _next_steps(service: ResearchService, run: RunSummary) -> None:
+    with st.container(horizontal=True):
+        if run.status != RunStatus.COMPLETED:
+            help_text = "Continues after the last finished step, keeping the sources and claims already gathered."
+            if st.button("Resume", icon=":material/resume:", type="primary", help=help_text):
+                try:
+                    service.resume(run.id)
+                except (NotConfigured, NotResumable) as error:
+                    st.error(str(error))
+                else:
+                    st.rerun()
+        if st.button("Run again", icon=":material/replay:", help="Opens the form with the same question and settings."):
+            research_form.prefill(service.repository.load_result(run.id).request)
+            go("new")
+            st.rerun()

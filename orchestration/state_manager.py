@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 from config.settings import Settings
 from models.claim import Claim, VerificationStatus
@@ -45,7 +46,9 @@ class StateManager:
 
     def stage(self, stage: Stage) -> None:
         log.info("Stage: %s", stage)
-        self.update(stage=stage, status=RunStatus.RUNNING)
+        now = datetime.now(UTC)
+        started = self.progress.started_at or now
+        self.update(stage=stage, status=RunStatus.RUNNING, started_at=started, stage_started_at=now)
 
     def agent(self, name: str, state: AgentState) -> None:
         with self._lock:
@@ -127,6 +130,8 @@ class RunGuard:
                 )
                 raise self.stopped
             self.calls += 1
+            calls = self.calls
+        self._state.update(llm_calls=calls)
         self._state.agent(agent, AgentState.RUNNING)
 
     def after_call(self, agent: str, ok: bool) -> None:
@@ -137,7 +142,6 @@ class RunGuard:
             self.input_tokens += usage.get("input_tokens", 0) or 0
             self.output_tokens += usage.get("output_tokens", 0) or 0
             values = {
-                "llm_calls": self.calls,
                 "tokens_used": self.input_tokens + self.output_tokens,
                 "cost_usd": round(self.cost_usd, 6),
             }

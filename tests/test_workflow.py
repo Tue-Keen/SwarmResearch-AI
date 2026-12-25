@@ -362,3 +362,12 @@ def wait_until_finished(service, run_id):
     while not service.repository.summary(run_id).status.finished:
         assert time.monotonic() < deadline
         time.sleep(0.05)
+
+
+def test_a_waiting_run_is_cancelled_at_once(make_service, request_, model):
+    model.delay = 0.3
+    service = make_service(max_concurrent_runs=1)
+    first, second = service.start(request_), service.start(request_)
+    assert service.cancel(second)
+    assert service.repository.summary(second).status == RunStatus.CANCELLED
+    service.cancel(first)

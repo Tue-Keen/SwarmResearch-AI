@@ -1,4 +1,4 @@
-"""Academic discovery through OpenAlex, Crossref and Semantic Scholar.
+"""Academic discovery through Europe PMC, OpenAlex, Crossref and Semantic Scholar.
 
 These return metadata, the abstract when available, and sometimes a link to an open-access PDF.
 A paper is stored as ABSTRACT until the collector has really read that PDF.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from abc import ABC, abstractmethod
 
 from bs4 import BeautifulSoup
@@ -47,6 +48,57 @@ class AcademicProvider(ABC):
 
     @abstractmethod
     def search(self, query: str, limit: int) -> list[Source]: ...
+
+
+class EuropePMC(AcademicProvider):
+    """Life sciences, medicine and psychology. Free, and needs no key."""
+
+    name = "europe_pmc"
+
+    def search(self, query: str, limit: int) -> list[Source]:
+        # Punctuation has a meaning in its query language, so only the words are sent.
+        words = " ".join(re.findall(r"\w+", query))
+        data = self.http.request_json(
+            "GET",
+            "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+            params={
+                "query": f"({words}) AND HAS_ABSTRACT:Y",
+                "resultType": "core",
+                "pageSize": limit,
+                "format": "json",
+            },
+        )
+        papers = []
+        for row in (data.get("resultList") or {}).get("result") or []:
+            doi = clean_doi(row.get("doi"))
+            url = f"https://doi.org/{doi}" if doi else None
+            if not url and row.get("source") and row.get("id"):
+                url = f"https://europepmc.org/article/{row['source']}/{row['id']}"
+            if not (row.get("title") and url):
+                continue
+            kinds = " ".join((row.get("pubTypeList") or {}).get("pubType") or []).lower()
+            notes = ["Retracted, according to Europe PMC"] if "retracted publication" in kinds else []
+            links = (row.get("fullTextUrlList") or {}).get("fullTextUrl") or []
+            pdfs = [
+                x["url"] for x in links if x.get("documentStyle") == "pdf" and x.get("availabilityCode") in ("OA", "F")
+            ]
+            journal = ((row.get("journalInfo") or {}).get("journal") or {}).get("title")
+            preprint = "Preprint" if row.get("source") == "PPR" else ""
+            papers.append(
+                _paper(
+                    title=row["title"].rstrip("."),
+                    url=url,
+                    publisher=journal or preprint,
+                    author=_authors((row.get("authorString") or "").rstrip(".").split(", ")),
+                    published_at=row.get("firstPublicationDate") or row.get("pubYear"),
+                    content=BeautifulSoup(row.get("abstractText") or "", "html.parser").get_text(" ", strip=True),
+                    doi=doi,
+                    citation_count=row.get("citedByCount"),
+                    full_text_url=pdfs[0] if pdfs else None,
+                    credibility_notes=notes,
+                )
+            )
+        return papers
 
 
 class OpenAlex(AcademicProvider):
@@ -95,7 +147,8 @@ class Crossref(AcademicProvider):
     name = "crossref"
 
     def search(self, query: str, limit: int) -> list[Source]:
-        params = {"query.bibliographic": query, "rows": limit}
+        # Many Crossref records are bare titles, which cannot support a claim.
+        params = {"query.bibliographic": query, "rows": limit, "filter": "has-abstract:true"}
         if self.settings.contact_email:
             params["mailto"] = self.settings.contact_email
         data = self.http.request_json("GET", "https://api.crossref.org/works", params=params)
@@ -166,14 +219,20 @@ def _authors(names: list[str | None]) -> str | None:
     return ", ".join(names[:3]) + (" et al." if len(names) > 3 else "")
 
 
-ACADEMIC: dict[str, type[AcademicProvider]] = {p.name: p for p in (OpenAlex, Crossref, SemanticScholar)}
+ACADEMIC: dict[str, type[AcademicProvider]] = {p.name: p for p in (EuropePMC, OpenAlex, Crossref, SemanticScholar)}
 
 
 class AcademicSearch:
-    """Queries every enabled provider. One being down does not stop the others."""
+    """Queries every enabled provider. One being down does not stop the others.
+
+    Each provider gets one request at a time, and none after it has refused for too many requests:
+    asking again only prolongs the refusal and slows the run.
+    """
 
     def __init__(self, providers: list[AcademicProvider]):
         self.providers = providers
+        self._locks = {p.name: threading.Lock() for p in providers}
+        self._refused: set[str] = set()
 
     @classmethod
     def from_settings(cls, settings: Settings, http: HttpClient) -> AcademicSearch:
@@ -184,7 +243,15 @@ class AcademicSearch:
         errors: list[str] = []
         for provider in self.providers:
             try:
-                papers.extend(provider.search(query, limit))
+                with self._locks[provider.name]:
+                    if provider.name in self._refused:
+                        continue
+                    try:
+                        papers.extend(provider.search(query, limit))
+                    except FetchError as error:
+                        if error.status == 429:
+                            self._refused.add(provider.name)
+                        raise
             except (FetchError, AttributeError, KeyError, TypeError, ValueError) as error:
                 log.warning("%s failed: %s", provider.name, error)
                 reason = error if isinstance(error, FetchError) else "unexpected response"

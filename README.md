@@ -110,7 +110,7 @@ set to use that much, and lower `SOURCE_EXCERPT_CHARS` and the number of sources
 - Or run your own [SearXNG](https://docs.searxng.org/) with its JSON format enabled, and set
   `SEARCH_PROVIDER=searxng` and `SEARXNG_URL`.
 
-A free [OpenAlex](https://openalex.org/) key is worth getting; without one, its daily allowance is tiny.
+Europe PMC and Crossref need no key. A free [OpenAlex](https://openalex.org/) key is worth getting; without one, its daily allowance is tiny.
 
 ## Use
 

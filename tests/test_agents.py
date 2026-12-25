@@ -447,3 +447,15 @@ def test_a_real_reply_from_a_small_local_model(request_, registry):
     assert audit.clean and audit.score_cap == 100
     assert [f.label for f in clean.key_findings] == [EpistemicLabel.UNCERTAIN] * 2
     assert len(audit.relabelled_findings) == 2
+
+
+def test_a_claim_repeated_with_a_citation_mark_is_merged(registry):
+    """Gemma returned the same finding twice, once "described as" and once with [S1] at the end."""
+    claims = []
+    drafts = [
+        draft("Spacing is described as a key component of the model."),
+        draft("Spacing is a key component of the model [S1]."),
+        draft("Spacing is not a key component of the model [S1, S2]."),
+    ]
+    researcher.merge_claims(claims, drafts, "agent", registry, 10)
+    assert len(claims) == 2 and "[S" not in "".join(c.text for c in claims)

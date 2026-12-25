@@ -17,7 +17,8 @@ SPEC = AgentSpec(
 Work on the subtasks marked [primary]. State each finding as a single checkable claim with exact
 supporting quotes, preferring original and official sources. Cover every source that bears on the
 question: give at least one claim from each, above all from sources that point the other way or
-limit the answer. A study that found no effect is a finding. Under "unanswered", list what the
+limit the answer. Leave out facts that do not help answer the question, such as how a
+tool or method works. A study that found no effect is a finding. Under "unanswered", list what the
 sources leave open. Summarise the useful sources briefly, and mark a source outdated if
 newer information in the pack replaces it.
 """,
@@ -43,12 +44,18 @@ def classify_claim(text: str, given: ClaimCategory) -> ClaimCategory:
     return given
 
 
+_CITATION = re.compile(r"\s*\[S\d+(?:\s*,\s*S\d+)*\]")
+# Words that say how a fact is presented and never change what is claimed.
+_PRESENTATION = {"a", "an", "the", "described", "as"}
+
+
 def _wording(text: str) -> list[str]:
-    return re.findall(r"[^\W_]+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d)", "", text.lower()))
+    words = re.findall(r"[^\W_]+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d)", "", text.lower()))
+    return [w for w in words if w not in _PRESENTATION]
 
 
 def same_claim(a: str, b: str) -> bool:
-    """The same words in the same order.
+    """The same words in the same order, apart from articles and "described as".
 
     Deliberately strict. A repeated claim is harmless, but merging "rose" with "fell" would let
     evidence for one count as support for the other.
@@ -71,7 +78,7 @@ def merge_claims(
     rejected = left_out = 0
     next_id = max((int(c.id[1:]) for c in existing), default=0) + 1
     for draft in drafts:
-        text = draft.text.strip()
+        text = _CITATION.sub("", draft.text).strip()  # the evidence already names the source
         if not text:
             continue
         evidence, bad = registry.check_evidence(draft.evidence)

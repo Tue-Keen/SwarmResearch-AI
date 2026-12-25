@@ -77,7 +77,7 @@ class Collector:
         candidates: list[SearchHit | Source] = []
         for rank in range(max(map(len, batches), default=0)):
             candidates.extend(batch[rank] for batch in batches if rank < len(batch))
-        candidates.sort(key=self._preference)
+        candidates.sort(key=lambda item: (self._preference(item), -self._relevance(item)))
 
         new: list[Source] = []
         capacity = min(limit or self.registry.limit, self.registry.limit)
@@ -110,6 +110,17 @@ class Collector:
     def _preference(self, item: SearchHit | Source) -> int:
         kind = item.source_type if isinstance(item, Source) else classify(item.url)[0]
         return 0 if not self.preferred or kind in self.preferred else 1
+
+    def _relevance(self, item: SearchHit | Source) -> int:
+        """0 to 4, by how many of the question's words the title and text mention.
+
+        Coarse, so that among similar results the search engines' own order still counts.
+        """
+        wanted = keywords(self.question)
+        text = item.content if isinstance(item, Source) else item.snippet
+        if not wanted:
+            return 0
+        return round(4 * len(wanted & keywords(f"{item.title} {text}")) / len(wanted))
 
     def _search(self, kind: str, query: str, limit: int) -> list[SearchHit | Source]:
         if kind == "academic":

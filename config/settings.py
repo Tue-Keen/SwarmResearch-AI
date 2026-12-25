@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-ACADEMIC_PROVIDERS = ("openalex", "crossref", "semantic_scholar")
+ACADEMIC_PROVIDERS = ("europe_pmc", "openalex", "crossref", "semantic_scholar")
 
 
 class Settings(BaseSettings):

@@ -11,7 +11,7 @@ from config.logging import RedactingFormatter, redact
 from models.research import Subtask
 from models.source import ContentStatus
 from tests.fakes import PAPER_QUOTE, FakeWeb
-from tools.academic_search import AcademicSearch, Crossref, OpenAlex, SemanticScholar
+from tools.academic_search import AcademicSearch, Crossref, EuropePMC, OpenAlex, SemanticScholar
 from tools.citation_manager import SourceRegistry, quote_in_text
 from tools.collector import Collector, relevant_excerpt
 from tools.http_client import FetchError, HttpClient
@@ -227,6 +227,37 @@ def test_openalex(make_http, make_settings):
     assert paper.content_status == ContentStatus.ABSTRACT and paper.author == "B. Scholar"
 
 
+def test_europe_pmc(make_http, make_settings):
+    row = {
+        "id": "123",
+        "source": "MED",
+        "title": "Spacing and <i>memory</i>.",
+        "authorString": "Alpha A, Beta B, Gamma C, Delta D.",
+        "abstractText": "<h4>Results</h4>Recall rose.",
+        "firstPublicationDate": "2020-02-03",
+        "journalInfo": {"journal": {"title": "Invented Psychology"}},
+        "citedByCount": 7,
+        "pubTypeList": {"pubType": ["Retracted Publication"]},
+        "fullTextUrlList": {
+            "fullTextUrl": [
+                {"documentStyle": "pdf", "availabilityCode": "S", "url": "https://paid.example/a.pdf"},
+                {"documentStyle": "pdf", "availabilityCode": "OA", "url": "https://open.example/a.pdf"},
+            ]
+        },
+    }
+    seen = []
+
+    def transport(request):
+        seen.append(request)
+        return httpx.Response(200, json={"resultList": {"result": [row, {"id": "9", "source": "MED"}]}})
+
+    [paper] = EuropePMC(make_http(transport), make_settings()).search('long-term "memory": (test)', 3)
+    assert (paper.title, paper.content) == ("Spacing and memory", "Results Recall rose.")
+    assert paper.url == "https://europepmc.org/article/MED/123" and paper.author == "Alpha A, Beta B, Gamma C et al."
+    assert paper.full_text_url == "https://open.example/a.pdf" and "Retracted" in paper.credibility_notes[0]
+    assert seen[0].url.params["query"] == "(long term memory test) AND HAS_ABSTRACT:Y"
+
+
 def test_crossref(make_http, make_settings):
     row = {
         "DOI": "10.5/X",
@@ -257,6 +288,32 @@ def test_one_academic_database_failing_does_not_stop_the_others(make_http, make_
     search = AcademicSearch.from_settings(make_settings(academic_providers="crossref,openalex"), make_http(transport))
     papers, errors = search.search("lanes", 3)
     assert len(papers) == 1 and "crossref" in errors[0]
+
+
+def test_a_database_that_refuses_is_not_asked_again(make_http, make_settings):
+    asked = []
+
+    def transport(request):
+        asked.append(request.url.host)
+        return httpx.Response(429)
+
+    search = AcademicSearch.from_settings(make_settings(academic_providers="openalex"), make_http(transport, retries=0))
+    assert "429" in search.search("one", 3)[1][0]
+    assert search.search("two", 3) == ([], []) and len(asked) == 1
+
+
+def test_papers_about_the_question_are_read_first(make_http, make_settings):
+    def item(title: str) -> dict:
+        return FakeWeb.paper() | {"title": title, "doi": f"https://doi.org/10.1/{title.split()[0]}"}
+
+    rows = [item("Unrelated trees"), item("Spaced practice improves memory")]
+    http = make_http(lambda r: httpx.Response(200, json={"results": rows}))
+    academic = AcademicSearch.from_settings(make_settings(), http)
+    collector = Collector(
+        SourceRegistry(1), None, academic, WebpageExtractor(http), "Does spaced practice help memory?", []
+    )
+    [paper] = collector.collect([Subtask(agent="academic", question="q")], 1, 3)
+    assert paper.title.startswith("Spaced")
 
 
 # --- Secrets and settings -----------------------------------------------------------------------

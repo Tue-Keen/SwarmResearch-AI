@@ -117,7 +117,7 @@ class Collector:
         """How well a result fits, from 0 to 10.
 
         Mostly how many of the question's words it mentions. A review of many studies gets 1 more,
-        and a title that names the topic 4 more, because a paper can mention a topic in passing.
+        and a title up to 4 more for naming the topic, because a paper can mention it in passing.
         A result without most of the topic's words is 0, however many general words it shares.
         Coarse, so that among similar results the search engines' own order still counts.
         """
@@ -133,7 +133,8 @@ class Collector:
         if not wanted & present:
             return 0
         score = 1 + round(4 * len(wanted & present) / len(wanted))
-        return score + bool(REVIEW.search(item.title)) + 4 * bool(topic and 2 * len(topic & title) > len(topic))
+        named = 4 * len(topic & title) // len(topic) if topic else 0
+        return score + bool(REVIEW.search(item.title)) + named
 
     def _search(self, kind: str, query: str, limit: int) -> list[SearchHit | Source]:
         if kind == "academic":

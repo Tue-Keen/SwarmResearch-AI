@@ -527,3 +527,16 @@ def test_papers_about_the_topic_come_before_those_that_only_touch_it(make_http, 
     )
     [paper] = collector.collect([Subtask(agent="academic", question="q")], 1, 3)
     assert paper.title.startswith("Spaced")
+
+
+def test_a_title_covering_the_whole_topic_beats_one_covering_most_of_it(make_http, make_settings):
+    def item(title: str) -> dict:
+        return FakeWeb.paper() | {"title": title, "doi": f"https://doi.org/10.1/{len(title)}"}
+
+    rows = [item("Multimodal large language model predicts proteins"), item("Quantization of a large language model")]
+    http = make_http(lambda r: httpx.Response(200, json={"results": rows}))
+    academic = AcademicSearch.from_settings(make_settings(), http)
+    topic = "Large language model quantization"
+    collector = Collector(SourceRegistry(1), None, academic, WebpageExtractor(http), topic, [], topic=topic)
+    [paper] = collector.collect([Subtask(agent="academic", question="q")], 1, 3)
+    assert paper.title.startswith("Quantization")

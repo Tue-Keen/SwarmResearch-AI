@@ -94,7 +94,7 @@ OPENAI_BASE_URL=http://localhost:11434/v1
 OPENAI_MODEL=the name shown by "ollama list"
 ```
 
-For LM Studio, copy [.env.lmstudio.example](.env.lmstudio.example) to `.env` instead. In LM Studio, load the
+For LM Studio, copy [config/lmstudio.example.ini](config/lmstudio.example.ini) to `.env` instead. In LM Studio, load the
 model named there with the context length given there, and start the local server.
 
 A local server that answers one request at a time makes parallel agents wait their turn, so raise

@@ -14,7 +14,7 @@ if errorlevel 2 (
     notepad .env
     exit /b 1
 )
-copy .env.lmstudio.example .env >nul
+copy config\lmstudio.example.ini .env >nul
 
 :configured
 if not exist .venv\Scripts\python.exe (

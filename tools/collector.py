@@ -114,26 +114,26 @@ class Collector:
         return 0 if not self.preferred or kind in self.preferred else 1
 
     def _relevance(self, item: SearchHit | Source) -> int:
-        """0 to 4, by how many of the question's words the title and text mention, plus 1 for a review.
+        """How well a result fits, from 0 to 10.
 
-        A result with none of the topic's words is 0, and one with only half of them at most 1,
-        however many general words it shares.
-
+        Mostly how many of the question's words it mentions. A review of many studies gets 1 more,
+        and a title that names the topic 4 more, because a paper can mention a topic in passing.
+        A result without most of the topic's words is 0, however many general words it shares.
         Coarse, so that among similar results the search engines' own order still counts.
         """
+
         # Compared by their first letters, so that "improves" matches "improve".
-        wanted = {w[:6] for w in keywords(self.question)}
-        text = item.content if isinstance(item, Source) else item.snippet
-        if not wanted:
-            return 0
-        present = {w[:6] for w in keywords(f"{item.title} {text}")}
-        topic = {w[:6] for w in keywords(self.topic)}
-        if topic and not topic & present:
-            return 0
-        found = wanted & present
+        def stems(text: str) -> set[str]:
+            return {w[:6] for w in keywords(text)}
+
+        wanted, topic, title = stems(self.question), stems(self.topic), stems(item.title)
+        present = title | stems(item.content if isinstance(item, Source) else item.snippet)
         if topic and 2 * len(topic & present) <= len(topic):
-            return min(1, len(found))
-        return round(4 * len(found) / len(wanted)) + bool(found and REVIEW.search(item.title))
+            return 0
+        if not wanted & present:
+            return 0
+        score = 1 + round(4 * len(wanted & present) / len(wanted))
+        return score + bool(REVIEW.search(item.title)) + 4 * bool(topic and 2 * len(topic & title) > len(topic))
 
     def _search(self, kind: str, query: str, limit: int) -> list[SearchHit | Source]:
         if kind == "academic":

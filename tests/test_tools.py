@@ -505,15 +505,20 @@ def test_model_names_reach_the_server_unchanged(make_settings):
 
 
 @pytest.mark.parametrize(
-    "first", ["Mindfulness can improve long term memory", "Repetitive thoughts improve long term memory"]
+    ("title", "abstract"),
+    [
+        ("Mindfulness can improve long term memory", "A trial."),
+        ("Mindfulness can improve long term memory", "It draws on spaced repetition theory."),  # A real case.
+        ("Repetitive thoughts improve long term memory", "A trial."),
+    ],
 )
-def test_a_paper_that_never_mentions_the_topic_comes_last(make_http, make_settings, first):
-    """A mindfulness trial once outranked papers on spaced repetition: "improve", "long" and "term" all matched."""
+def test_papers_about_the_topic_come_before_those_that_only_touch_it(make_http, make_settings, title, abstract):
+    def item(title: str, abstract: str) -> dict:
+        index = {word: [n] for n, word in enumerate(abstract.split())}
+        doi = f"https://doi.org/10.1/{title.split()[0]}"
+        return FakeWeb.paper() | {"title": title, "doi": doi, "abstract_inverted_index": index}
 
-    def item(title: str) -> dict:
-        return FakeWeb.paper() | {"title": title, "doi": f"https://doi.org/10.1/{title.split()[0]}"}
-
-    rows = [item(first), item("Spaced repetition in schools")]
+    rows = [item(title, abstract), item("Spaced repetition in schools", "A survey.")]
     http = make_http(lambda r: httpx.Response(200, json={"results": rows}))
     academic = AcademicSearch.from_settings(make_settings(), http)
     question = "Spaced repetition Does spaced repetition improve long-term memory?"

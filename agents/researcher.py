@@ -27,6 +27,7 @@ Under "unanswered", list at most 3 things the sources leave open. Under "outdate
 sources that newer information in the pack replaces.
 """,
     output=PrimaryFindings,
+    shares_material=True,
 )
 
 # Backstop for a model that labels a sensitive claim "general".

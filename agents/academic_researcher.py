@@ -20,6 +20,7 @@ Make at most 6 claims, and give methods and limitations in a few words.
 Leave out how a tool or model works unless the question asks. Describe where papers disagree, citing ids like [S2].
 """,
     output=AcademicFindings,
+    shares_material=True,
 )
 
 

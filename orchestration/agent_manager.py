@@ -26,7 +26,7 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 from swarms import Agent, ConcurrentWorkflow, SequentialWorkflow
 from swarms.utils.litellm_wrapper import LiteLLM
 
-from agents.base import AgentReplyError, AgentSpec, parse_reply, reply_schema
+from agents.base import SHARED_PROMPT, AgentReplyError, AgentSpec, parse_reply, reply_schema
 from config.logging import redact
 from config.metrics import METRICS
 from config.settings import Settings
@@ -42,12 +42,24 @@ OnOutput = Callable[[str, str], None]
 
 
 class GuardedLLM(LiteLLM):
-    """Swarms' own model client, with the run's limits checked before every call."""
+    """Swarms' own model client, with the run's limits checked before every call.
 
-    def __init__(self, guard: RunGuard, name: str, **options: Any):
+    ``own_part`` is text for this agent alone, sent after its task instead of in the system message.
+    """
+
+    def __init__(self, guard: RunGuard, name: str, own_part: str = "", **options: Any):
         super().__init__(agent_name=name, **options)
         self._guard = guard
         self._name = name
+        self._own_part = own_part
+
+    def _prepare_messages(self, *args: Any, **kwargs: Any) -> list[dict]:
+        messages = super()._prepare_messages(*args, **kwargs)
+        if self._own_part:
+            # Not simply the last message: in a second loop that is the agent's own reply.
+            last = max(i for i, m in enumerate(messages) if m["role"] == "user")
+            messages[last] = messages[last] | {"content": f"{messages[last]['content']}\n\n{self._own_part}"}
+        return messages
 
     def run(self, *args: Any, **kwargs: Any) -> Any:
         self._guard.before_call(self._name)
@@ -115,8 +127,9 @@ def build_llm(settings: Settings, guard: RunGuard, spec: AgentSpec) -> GuardedLL
     return GuardedLLM(
         guard,
         spec.name,
+        own_part=spec.own_part if spec.shares_material else "",
         model_name=settings.litellm_model,
-        system_prompt=spec.system_prompt,
+        system_prompt=SHARED_PROMPT if spec.shares_material else spec.system_prompt,
         # Local servers usually ignore the key, but the client insists on having one.
         api_key=settings.openai_api_key.get_secret_value() or "not-needed",
         max_tokens=settings.llm_max_output_tokens,
@@ -150,6 +163,7 @@ class AgentManager:
         return ResearchAgent(
             agent_name=spec.name,
             agent_description=spec.description,
+            # For Swarms' own records. What the model gets, and in which order, is up to the client.
             system_prompt=spec.system_prompt,
             llm=self.llm_factory(self.settings, self.guard, spec),
             model_name=self.settings.litellm_model or "openai/unset",

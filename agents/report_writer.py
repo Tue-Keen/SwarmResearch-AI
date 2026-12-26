@@ -31,6 +31,7 @@ question, as far as the VERIFIED claims give one, and only then add detail. The 
 best supported to the least. Section text may use paragraphs and "- " lists, but no headings.
 """,
     output=ReportDraft,
+    shares_material=True,
 )
 
 LENGTHS = {"short": "about 500 words", "medium": "about 1,000 words", "long": "about 2,000 words"}
@@ -113,7 +114,8 @@ def _without_empty(value: Any) -> Any:
 def writing_task(
     result: ResearchResult, previous: ReportDraft | None = None, issues: list[ReviewIssue] | None = None
 ) -> str:
-    parts = [f"Write the report. Target length: {LENGTHS[result.request.report_length]}.", research_record(result)]
+    # The record comes first, because the reviewer and a second version of the report begin with it too.
+    parts = [research_record(result), f"Write the report. Target length: {LENGTHS[result.request.report_length]}."]
     if previous:
         parts.append("Previous draft (JSON):\n" + previous.model_dump_json())
     if issues:

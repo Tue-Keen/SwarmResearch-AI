@@ -133,6 +133,9 @@ Use **Test the model** in the sidebar before the first run.
 
 If a run fails, is cancelled or the computer restarts, **Resume** continues after the last finished step.
 
+To see what made a run slow, open **Where the time went** on its page: the time of every step, and each agent's model
+calls, time and tokens, slowest first. The API returns the same numbers under `progress` in `GET /api/v1/research/{id}`.
+
 You can run either or both; they share the database. Or use Docker for both:
 
 ```bash

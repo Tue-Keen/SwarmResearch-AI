@@ -9,6 +9,8 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import services.research_service as module
+from database.connection import RunRow
+from models.research import AgentUse, Stage
 
 MAIN = str(Path(__file__).parent.parent / "app" / "main.py")
 
@@ -46,6 +48,38 @@ def test_results_page(make_service, open_page, request_):
     assert {m.label: m.value for m in page.metric}["Quality score"] == "91/100"
     for expected in ("Executive summary", "Main findings", "Verified (1)", "Contradicted (1)", "Unverified (1)"):
         assert expected in shown
+
+
+def test_results_page_shows_where_the_time_went(make_service, open_page, request_):
+    service = make_service()
+    run_id = service.run_now(request_)
+    use = {"Fast-Agent": AgentUse(calls=1, seconds=0.2), "Slow-Agent": AgentUse(calls=2, seconds=95, input_tokens=2000)}
+    progress = service.repository.summary(run_id).progress
+    seconds = {Stage.PLANNING: 9.7, Stage.VERIFYING: 130}
+    service.repository.save_progress(run_id, progress.model_copy(update={"stage_seconds": seconds, "agent_use": use}))
+    page = open_page(service, view="run", run=run_id)
+    assert "Where the time went" in [e.label for e in page.expander]
+    steps, agents = (d.value for d in page.dataframe[:2])
+    assert steps.values.tolist() == [
+        ["Fact-checking and critical analysis", "2 min 10 s"],
+        ["Planning the research", "10 s"],
+    ]
+    assert agents.values.tolist() == [
+        ["Slow Agent", "1 min 35 s", 2, "2,000", "Not reported"],
+        ["Fast Agent", "Under 1 s", 1, "Not reported", "Not reported"],
+    ]
+    assert "their times overlap" in text(page)
+
+
+def test_a_run_from_before_times_were_recorded(make_service, open_page, request_):
+    service = make_service()
+    run_id = service.run_now(request_)
+    with service.repository._sessions.begin() as db:
+        row = db.get(RunRow, run_id)
+        row.progress = {k: v for k, v in row.progress.items() if k not in ("stage_seconds", "agent_use")}
+    assert service.repository.summary(run_id).progress.stage_seconds == {}
+    page = open_page(service, view="run", run=run_id)
+    assert "Executive summary" in text(page) and "Where the time went" not in [e.label for e in page.expander]
 
 
 def test_live_page_shows_recorded_state(make_service, open_page, request_):

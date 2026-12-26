@@ -19,6 +19,7 @@ needed (include search queries), fact_checker for a doubtful verdict, writer for
 invent problems to seem thorough.
 """,
     output=QualityReview,
+    shares_material=True,
 )
 
 

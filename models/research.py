@@ -81,6 +81,15 @@ class AgentState(StrEnum):
     FAILED = "failed"
 
 
+class AgentUse(BaseModel):
+    """What one agent's model calls took. Tokens stay None until the model server reports them."""
+
+    calls: int = 0
+    seconds: float = 0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
 class RunProgress(BaseModel):
     """Live state. Every field is written by the workflow as things happen."""
 
@@ -94,6 +103,9 @@ class RunProgress(BaseModel):
     revision: int = 0
     started_at: datetime | None = None
     stage_started_at: datetime | None = None
+    # Finished stages only. Both are empty for runs from before these times were recorded.
+    stage_seconds: dict[Stage, float] = Field(default_factory=dict)
+    agent_use: dict[str, AgentUse] = Field(default_factory=dict)
     llm_calls: int = 0
     tokens_used: int = 0
     cost_usd: float = 0

@@ -20,6 +20,7 @@ must name the claim or source it concerns, such as C2 or [S4]. Give at most 2 po
 most serious first, each in one short sentence. Leave a list empty rather than padding it.
 """,
     output=CriticalAnalysis,
+    shares_material=True,
 )
 
 

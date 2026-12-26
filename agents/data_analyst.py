@@ -24,6 +24,7 @@ compute or estimate a number yourself. If a source calls a number an estimate or
 say so in the metric name. Describe trends only across periods you have data for, citing [S#].
 """,
     output=DataFindings,
+    shares_material=True,
 )
 
 CONFLICT_TOLERANCE = 0.05

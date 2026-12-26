@@ -37,6 +37,7 @@ or "contradicts", and any offered quote that in fact contradicts the claim. CONT
 always need the quote that shows it. Use flags only for unsupported statistics and misleading framing.
 """,
     output=FactCheckOutput,
+    shares_material=True,
 )
 
 

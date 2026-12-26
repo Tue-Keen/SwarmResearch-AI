@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from models.claim import Evidence
 from models.report import AuditResult, ReportVersion, ResearchResult
 from models.source import ContentStatus, SourceType
 from reports.pdf import markdown_to_pdf
@@ -253,3 +254,14 @@ def test_one_article_on_two_addresses_is_one_source(registry):
     body = "The council approved the harbour plan after a long debate. " * 20
     registry.add(make_source("https://news.example.com/a", body))
     assert not registry.add(make_source("https://syndicated.example.net/b", body))[1]
+
+
+def test_a_paper_and_a_page_about_it_are_one_origin(registry):
+    """Seen in a real run: a paper and a "quick review" of it on another site counted as two."""
+    title = "A Comprehensive Evaluation of Quantization Strategies for Large Language Models"
+    registry.add(make_source("https://papers.example/abs/1", "Text one.", title=title))
+    registry.add(make_source("https://liner.example/review", "Text two.", title=f"{title} [Quick Review]"))
+    registry.add(make_source("https://other.example/post", "Text three.", title="Large Language Models"))
+    evidence = [Evidence(source_id=f"S{n}", quote="x") for n in (1, 2, 3)]
+    assert len(registry.independent_origins(evidence[:2])) == 1
+    assert len(registry.independent_origins(evidence)) == 2

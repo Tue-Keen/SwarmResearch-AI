@@ -70,12 +70,16 @@ def states_outcome(text: str) -> bool:
     return _OUTCOME.search(text) is not None
 
 
+def sentences(text: str) -> list[str]:
+    return _SENTENCE_END.split(text.strip())
+
+
 def split_passages(text: str, size: int = PASSAGE_CHARS) -> list[str]:
     """Consecutive pieces of whole sentences, each within one paragraph."""
     passages = []
     for paragraph in text.split("\n"):
         current = ""
-        for sentence in _SENTENCE_END.split(paragraph.strip()):
+        for sentence in sentences(paragraph):
             while len(sentence) > 2 * size:  # A table, or text without full stops.
                 cut = sentence.rfind(" ", 0, size) + 1 or size
                 passages += [current] if current else []

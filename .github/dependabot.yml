@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: pip
     directory: /
+    # New installations already get the newest version in range, so only ask when the range is too narrow.
+    versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly
     groups:

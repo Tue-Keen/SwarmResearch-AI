@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import logging
 import re
-import threading
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 from bs4 import BeautifulSoup
 
 from config.settings import Settings
 from models.source import ContentStatus, Source, SourceType
-from tools.http_client import FetchError, HttpClient
+from tools.http_client import PROVIDER_PAUSE_SECONDS, FetchError, HostPaused, HttpClient
 from tools.source_evaluator import search_terms
 
 log = logging.getLogger("tueswarm.academic")
@@ -47,6 +48,15 @@ class AcademicProvider(ABC):
         self.http = http
         self.settings = settings
 
+    @property
+    def key(self) -> str:
+        return ""
+
+    def _get(self, url: str, params: dict[str, Any], headers: dict[str, str] | None = None) -> Any:
+        # A provider that refuses for want of a key does not change its mind in the seconds that retries take.
+        pause = 0 if self.key else PROVIDER_PAUSE_SECONDS
+        return self.http.request_json("GET", url, params=params, headers=headers or {}, pause=pause)
+
     @abstractmethod
     def search(self, query: str, limit: int) -> list[Source]: ...
 
@@ -70,8 +80,7 @@ class EuropePMC(AcademicProvider):
         return papers[:limit]
 
     def _find(self, terms: list[str], limit: int) -> list[Source]:
-        data = self.http.request_json(
-            "GET",
+        data = self._get(
             "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
             params={
                 # Its default is the full text, where papers on anything mention these words.
@@ -117,11 +126,15 @@ class EuropePMC(AcademicProvider):
 class OpenAlex(AcademicProvider):
     name = "openalex"
 
+    @property
+    def key(self) -> str:
+        return self.settings.openalex_api_key.get_secret_value()
+
     def search(self, query: str, limit: int) -> list[Source]:
         params = {"search": query, "per_page": limit}
-        if key := self.settings.openalex_api_key.get_secret_value():
-            params["api_key"] = key
-        data = self.http.request_json("GET", "https://api.openalex.org/works", params=params)
+        if self.key:
+            params["api_key"] = self.key
+        data = self._get("https://api.openalex.org/works", params)
         papers = []
         for row in data.get("results") or []:
             doi = clean_doi(row.get("doi"))
@@ -164,7 +177,7 @@ class Crossref(AcademicProvider):
         params = {"query.bibliographic": query, "rows": limit, "filter": "has-abstract:true"}
         if self.settings.contact_email:
             params["mailto"] = self.settings.contact_email
-        data = self.http.request_json("GET", "https://api.crossref.org/works", params=params)
+        data = self._get("https://api.crossref.org/works", params)
         papers = []
         for row in (data.get("message") or {}).get("items") or []:
             if not (row.get("title") and row.get("DOI")):
@@ -193,14 +206,16 @@ class SemanticScholar(AcademicProvider):
     name = "semantic_scholar"
     fields = "title,abstract,authors,year,publicationDate,venue,externalIds,url,citationCount,openAccessPdf"
 
+    @property
+    def key(self) -> str:
+        return self.settings.semantic_scholar_api_key.get_secret_value()
+
     def search(self, query: str, limit: int) -> list[Source]:
-        key = self.settings.semantic_scholar_api_key.get_secret_value()
-        data = self.http.request_json(
-            "GET",
+        data = self._get(
             "https://api.semanticscholar.org/graph/v1/paper/search",
             # Its search finds nothing for hyphenated terms.
             params={"query": query.replace("-", " "), "limit": limit, "fields": self.fields},
-            headers={"x-api-key": key} if key else {},
+            headers={"x-api-key": self.key} if self.key else {},
         )
         papers = []
         for row in data.get("data") or []:
@@ -238,37 +253,50 @@ ACADEMIC: dict[str, type[AcademicProvider]] = {p.name: p for p in (EuropePMC, Op
 class AcademicSearch:
     """Queries every enabled provider. One being down does not stop the others.
 
-    Each provider gets one request at a time, and none after it has refused for too many requests:
-    asking again only prolongs the refusal and slows the run.
+    The providers are asked at the same time. Each gets one request at a time, and none after it has
+    refused for too many requests: asking again only prolongs the refusal and slows the run.
     """
 
     def __init__(self, providers: list[AcademicProvider]):
         self.providers = providers
-        self._locks = {p.name: threading.Lock() for p in providers}
         self._refused: set[str] = set()
+        self._paused: set[str] = set()
 
     @classmethod
     def from_settings(cls, settings: Settings, http: HttpClient) -> AcademicSearch:
         return cls([ACADEMIC[n](http, settings) for n in settings.academic_provider_list])
 
     def search(self, query: str, limit: int) -> tuple[list[Source], list[str]]:
-        papers: list[Source] = []
-        errors: list[str] = []
-        for provider in self.providers:
-            try:
-                with self._locks[provider.name]:
-                    if provider.name in self._refused:
-                        continue
-                    try:
-                        papers.extend(provider.search(query, limit))
-                    except FetchError as error:
-                        if error.status == 429:
-                            self._refused.add(provider.name)
-                        raise
-            except (FetchError, AttributeError, KeyError, TypeError, ValueError) as error:
-                log.warning("%s failed: %s", provider.name, error)
-                reason = error if isinstance(error, FetchError) else "unexpected response"
-                errors.append(f"{provider.name} search failed: {reason}")
-        # Papers whose text was retrieved are far more useful than bare titles.
-        papers.sort(key=lambda p: p.content_status == ContentStatus.NONE)
-        return papers, errors
+        return self.search_all([query], limit)[0]
+
+    def search_all(self, queries: list[str], limit: int) -> list[tuple[list[Source], list[str]]]:
+        """The papers and the errors for each query, in the order of the queries and the providers."""
+        if not queries or not self.providers:
+            return [([], []) for _ in queries]
+        with ThreadPoolExecutor(max_workers=len(self.providers)) as pool:
+            answers = list(pool.map(lambda p: [self._ask(p, query, limit) for query in queries], self.providers))
+        results = []
+        for answer in zip(*answers, strict=True):
+            papers = [paper for found, _ in answer for paper in found]
+            # Papers whose text was retrieved are far more useful than bare titles.
+            papers.sort(key=lambda p: p.content_status == ContentStatus.NONE)
+            results.append((papers, [error for _, error in answer if error]))
+        return results
+
+    def _ask(self, provider: AcademicProvider, query: str, limit: int) -> tuple[list[Source], str]:
+        if provider.name in self._refused:
+            return [], ""
+        try:
+            return provider.search(query, limit), ""
+        except (FetchError, AttributeError, KeyError, TypeError, ValueError) as error:
+            reason = str(error) if isinstance(error, FetchError) else "unexpected response"
+            if isinstance(error, HostPaused):
+                # It is asked again in this run if the pause ends in time. One warning is enough.
+                if provider.name in self._paused:
+                    return [], ""
+                self._paused.add(provider.name)
+            elif isinstance(error, FetchError) and error.status == 429:
+                self._refused.add(provider.name)
+                reason += ", so this run continues without it"
+            log.warning("%s failed: %s", provider.name, error)
+            return [], f"{provider.name} search failed: {reason}"

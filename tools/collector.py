@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 from models.research import Subtask
@@ -74,7 +74,9 @@ class Collector:
         self.queries.extend(q for _, q in jobs if q not in self.queries)
 
         with ThreadPoolExecutor(max_workers=4) as pool:
-            batches = list(pool.map(lambda job: self._search(*job, results_per_query), jobs))
+            hits = pool.map(lambda q: self._search_web(q, results_per_query), [q for k, q in jobs if k == "web"])
+            papers = iter(self._search_papers([q for k, q in jobs if k == "academic"], results_per_query))
+            batches = [next(hits if kind == "web" else papers) for kind, _ in jobs]
         self.should_stop()
 
         # Interleave so one query cannot use up the whole source allowance.
@@ -89,8 +91,13 @@ class Collector:
             self.should_stop()
             room = capacity - len(self.registry)
             batch, candidates = candidates[:room], candidates[room:]
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                loaded = list(pool.map(self._load, batch))
+            pages: dict[str, Future[PageContent]] = {}
+            with ThreadPoolExecutor(max_workers=10) as pool:
+                addresses = [self._to_read(item) for item in batch]
+                for url in addresses:
+                    if url and url not in pages:  # Several searches often find the same page.
+                        pages[url] = pool.submit(self._read, url)
+            loaded = [self._load(item, pages.get(url or "")) for item, url in zip(batch, addresses, strict=True)]
             for source in loaded:
                 if source is None:
                     continue
@@ -102,6 +109,11 @@ class Collector:
                     new.append(stored)
                     self.on_source(len(self.registry))
         return new
+
+    def _to_read(self, item: SearchHit | Source) -> str | None:
+        """The address to read for a result. A paper's is its open-access copy, if there is one."""
+        url = item.full_text_url if isinstance(item, Source) else item.url
+        return url if url and not self.registry.is_known(item.url) else None
 
     def _routes(self, agent: str) -> list[str]:
         routes = {"primary": ["web"], "academic": ["academic"], "data": ["web", "academic"]}[agent]
@@ -140,14 +152,17 @@ class Collector:
         # "Large language models for proteins" is not about "large language model quantization".
         return score if topic <= present else min(score, 2)
 
-    def _search(self, kind: str, query: str, limit: int) -> list[SearchHit | Source]:
-        if kind == "academic":
-            papers, errors = self.academic.search(query, limit)
+    def _search_papers(self, queries: list[str], limit: int) -> list[list[Source]]:
+        batches = []
+        for query, (papers, errors) in zip(queries, self.academic.search_all(queries, limit), strict=True):
             for error in errors:
                 self.on_warning(error)
             for paper in papers:
                 paper.found_by = f"academic search: {query}"
-            return list(papers[: limit * 2])
+            batches.append(papers[: limit * 2])
+        return batches
+
+    def _search_web(self, query: str, limit: int) -> list[SearchHit]:
         if self.web is None or self._web_refused:
             return []
         try:
@@ -168,6 +183,8 @@ class Collector:
     def _read(self, url: str) -> PageContent:
         """Extract a page. No page, however broken, may end the run."""
         try:
+            # Asked first, or the pause would be taken for a robots.txt that could not be read.
+            self.extractor.http.check_page_pause(url)
             return self.extractor.extract(url)
         except FetchError:
             raise
@@ -175,10 +192,10 @@ class Collector:
             log.warning("Unexpected %s while reading %s", type(error).__name__, url)
             raise FetchError(f"The page could not be processed ({type(error).__name__})") from error
 
-    def _load(self, item: SearchHit | Source) -> Source | None:
+    def _load(self, item: SearchHit | Source, reading: Future[PageContent] | None) -> Source | None:
         if isinstance(item, Source):
-            return self._with_full_text(item)
-        if self.registry.is_known(item.url):
+            return self._with_full_text(item, reading) if reading else item
+        if reading is None:
             return None
         source_type, primary = classify(item.url)
         source = Source(
@@ -190,7 +207,7 @@ class Collector:
             found_by="web search",
         )
         try:
-            page = self._read(item.url)
+            page = reading.result()
         except FetchError as error:
             log.info("Could not read %s: %s", item.url, error)
             source.retrieval_error = str(error)
@@ -210,12 +227,10 @@ class Collector:
         source.injection_flags = page.injection_flags
         return source
 
-    def _with_full_text(self, paper: Source) -> Source:
-        """Read a paper's open-access copy if there is one; otherwise keep the abstract."""
-        if not paper.full_text_url or self.registry.is_known(paper.url):
-            return paper
+    def _with_full_text(self, paper: Source, reading: Future[PageContent]) -> Source:
+        """Use a paper's open-access copy if it could be read; otherwise keep the abstract."""
         try:
-            page = self._read(paper.full_text_url)
+            page = reading.result()
         except FetchError as error:
             log.info("No full text for %s: %s", paper.url, error)
             paper.retrieval_error = f"full text not read: {error}"

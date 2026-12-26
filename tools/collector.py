@@ -121,7 +121,7 @@ class Collector:
         Mostly how many of the question's words it mentions. A review of many studies gets 1 more,
         and a title up to 4 more for naming the topic, because a paper can mention it in passing.
         A result without most of the topic's words is 0, however many general words it shares, and one
-        that lacks any of them is at most 3.
+        that lacks any of them is at most 2.
         Coarse, so that among similar results the search engines' own order still counts.
         """
 
@@ -138,7 +138,7 @@ class Collector:
         named = 4 * len(topic & title) // len(topic) if topic else 0
         score += bool(REVIEW.search(item.title)) + named
         # "Large language models for proteins" is not about "large language model quantization".
-        return score if topic <= present else min(score, 3)
+        return score if topic <= present else min(score, 2)
 
     def _search(self, kind: str, query: str, limit: int) -> list[SearchHit | Source]:
         if kind == "academic":

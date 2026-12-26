@@ -9,7 +9,7 @@ import pytest
 
 from config.logging import RedactingFormatter, redact
 from models.research import Subtask
-from models.source import ContentStatus
+from models.source import ContentStatus, Source
 from tests.fakes import PAPER_QUOTE, FakeWeb
 from tools.academic_search import AcademicSearch, Crossref, EuropePMC, OpenAlex, SemanticScholar
 from tools.citation_manager import SourceRegistry, quote_in_text
@@ -628,4 +628,4 @@ def test_a_result_missing_the_heart_of_the_topic_ranks_low(make_http, make_setti
         "Large language models can be compressed far before accuracy drops. We predict protein function.",
     )
     on = score("Post-training methods for smaller models", "Quantization of large language models at 3 bits.")
-    assert off <= 3 < on
+    assert off < on

@@ -22,7 +22,9 @@ _REFERENCE = re.compile(
 
 
 def stem(word: str) -> str:
-    """The first letters, so that "improves" matches "improve"."""
+    """The first letters without a plural s, so that "models" matches "model" and "improved" "improves"."""
+    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        word = word[:-1]
     return word[:6]
 
 

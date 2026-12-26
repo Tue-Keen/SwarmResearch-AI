@@ -16,6 +16,7 @@ from tools.passages import (
     passages_for_claims,
     relevant_excerpt,
     split_passages,
+    stem,
     subject_of,
 )
 
@@ -96,6 +97,14 @@ def test_passages_share_a_limit_and_are_fenced(registry):
 )
 def test_the_subject_of_a_claim(text, name):
     assert subject_of(text) == name
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "same"),
+    [("model", "models", True), ("improves", "improved", True), ("loss", "los", False), ("bits", "bit", True)],
+)
+def test_word_forms(a, b, same):
+    assert (stem(a) == stem(b)) == same
 
 
 def test_mentions():

@@ -298,6 +298,7 @@ database/       Storage, upgrades and backup
 reports/        Markdown and PDF output
 services/       Runs research for the dashboard and API
 config/         Settings, logging and metrics
+dev/            Limits for AI coding agents working on this project (AGENTS.md)
 tests/
 ```
 

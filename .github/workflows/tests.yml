@@ -84,3 +84,13 @@ jobs:
       # which is never loaded here (tests/test_security.py checks that), so this only informs.
       - run: pip freeze | grep -i "^litellm==" | pip-audit --no-deps --disable-pip -r /dev/stdin
         continue-on-error: true
+
+  # The one check to require before merging: it passes only if everything above did.
+  gate:
+    if: always()
+    needs: [test, end-to-end, docker, dependencies]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "$RESULTS" = "success success success success"
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}

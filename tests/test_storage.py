@@ -6,6 +6,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from contextlib import closing
 from pathlib import Path
 
@@ -94,6 +95,16 @@ def test_damaged_files_are_reported_and_left_alone(path, request_, damage):
     with pytest.raises(DatabaseUnusable, match=r"damaged.*Restore a backup"):
         connect(f"sqlite:///{path}")
     assert path.read_bytes() == before
+
+
+def test_starting_waits_for_another_process_that_is_creating_the_file(path):
+    other = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    other.execute("BEGIN EXCLUSIVE")
+    release = threading.Timer(0.5, lambda: (other.execute("COMMIT"), other.close()))
+    release.start()
+    connect(f"sqlite:///{path}")
+    release.join()
+    assert query(path, "PRAGMA user_version") == [(SCHEMA_VERSION,)]
 
 
 WRITER = """

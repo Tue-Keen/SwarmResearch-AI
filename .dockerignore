@@ -13,3 +13,6 @@ agent_workspace
 venv
 tests
 docs
+dev
+AGENTS.md
+CLAUDE.md

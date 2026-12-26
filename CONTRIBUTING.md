@@ -22,6 +22,9 @@ pytest
 Add a test for any behaviour you change. `tests/fakes.py` replaces only the network (web pages,
 search APIs and the model's replies), so end-to-end tests exercise the real Swarms workflows.
 
+Using an AI coding agent? Read [AGENTS.md](AGENTS.md): each gets one task, its own branch and folder, and a
+check of its diff before anyone merges it.
+
 ## Rules that protect the results
 
 Changes must keep these true:

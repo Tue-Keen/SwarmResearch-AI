@@ -43,6 +43,8 @@ ignore = ["S311", "RUF001", "RUF012", "SIM905"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S", "E501", "E402"]
+# Runs git and the checks, with arguments and no shell.
+"dev/*" = ["S603", "S607"]
 # Long regular expressions read worse when split.
 "tools/safety.py" = ["E501"]
 "agents/researcher.py" = ["E501"]

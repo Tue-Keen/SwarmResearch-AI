@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -62,7 +63,7 @@ def prepare(
     with closing(connection):
         check_file(connection, path)
         # Lets the dashboard and API read while a run writes. Stored in the file.
-        connection.execute("PRAGMA journal_mode=WAL")
+        _use_wal(connection)
         version, exists = _state(connection)
         if version > target:
             raise DatabaseUnusable(
@@ -89,6 +90,19 @@ def prepare(
         except BaseException:
             connection.execute("ROLLBACK")
             raise
+
+
+def _use_wal(connection: sqlite3.Connection, seconds: float = 30) -> None:
+    """SQLite does not wait for other processes in this one command, so wait here."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
 
 
 def _state(connection: sqlite3.Connection) -> tuple[int, bool]:

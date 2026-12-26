@@ -1,15 +1,15 @@
 # Swarms changes its API between major versions, so it is held to the version this was tested with.
 swarms>=18.0.1,<19
-pydantic>=2.14,<3
-pydantic-settings>=2.16,<3
-python-dotenv>=1.2,<2
-fastapi>=0.168,<1
+pydantic>=2.14.4,<3
+pydantic-settings>=2.16.4,<3
+python-dotenv>=1.2.4,<2
+fastapi>=0.168.4,<1
 uvicorn>=0.58,<1
 streamlit>=1.69,<2
-pandas>=3.0,<4
-SQLAlchemy>=2.1,<3
+pandas>=3.1.2,<4
+SQLAlchemy>=2.1.10,<3
 httpx>=0.29,<1
 beautifulsoup4>=4.15,<5
-pypdf>=7.4,<8
-Markdown>=3.7,<4
+pypdf>=7.4.2,<8
+Markdown>=3.11.4,<4
 reportlab>=5.2,<6

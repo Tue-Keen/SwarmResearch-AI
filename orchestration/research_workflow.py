@@ -439,8 +439,8 @@ class ResearchWorkflow:
                 if self._evidence() == before and self._rewriting_is_pointless(self.result.versions[-1]):
                     self.state.update(revision=attempt - 1)
                     self.state.warn(
-                        f"The report did not reach the quality threshold of {self.settings.quality_threshold}. No "
-                        "other version was written, because none of its claims could be verified and nothing new was found."
+                        f"The report did not reach the quality threshold of {self.settings.quality_threshold}. "
+                        "No other version was written, because no claim could be verified and nothing new was found."
                     )
                     return
                 METRICS.add("revisions_total")

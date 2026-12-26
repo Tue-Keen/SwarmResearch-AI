@@ -167,7 +167,10 @@ def _says_more(statement: str, backing: list[Claim]) -> bool:
 
 
 def _sources_of(claims: list[Claim]) -> list[str]:
-    return list(dict.fromkeys(e.source_id for c in claims for e in c.evidence if e.stance == "supports"))[:4]
+    """The sources that support the claims, or else those that speak against them."""
+    evidence = [e for c in claims for e in c.evidence]
+    supports = [e.source_id for e in evidence if e.stance == "supports"]
+    return list(dict.fromkeys(supports or [e.source_id for e in evidence]))[:4]
 
 
 def audit_draft(draft: ReportDraft, result: ResearchResult) -> tuple[ReportDraft, AuditResult]:
@@ -208,8 +211,7 @@ def audit_draft(draft: ReportDraft, result: ResearchResult) -> tuple[ReportDraft
     text = "\n".join([draft.title, *(getattr(draft, f) for f in _PROSE), *(f.statement for f in draft.key_findings)])
     audit.unsupported_numbers = unknown_numbers(text, known_numbers(result))
 
-    # The best supported claim must not depend on the writer noticing it, or on what the writer added to it. Its
-    # numbers were already checked against its quotes.
+    # The best supported claim must not depend on the writer noticing it, or on what the writer added to it.
     ranked = by_support(result)
     if ranked and ranked[0][0].status == VerificationStatus.VERIFIED:
         best = ranked[0][0]
@@ -217,6 +219,8 @@ def audit_draft(draft: ReportDraft, result: ResearchResult) -> tuple[ReportDraft
             statement = f"{best.text} [{', '.join(_sources_of([best]))}]"
             finding = KeyFinding(statement=statement, label=EpistemicLabel.VERIFIED_FACT, claim_ids=[best.id])
             draft.key_findings.insert(0, finding)
+            known = known_numbers(result) + [n for e in best.evidence for n in values_in(e.quote)]
+            audit.unsupported_numbers += unknown_numbers(best.text, known)
 
     audit.nothing_verified = not any(c.status == VerificationStatus.VERIFIED for c in result.claims)
 

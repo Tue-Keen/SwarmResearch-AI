@@ -73,6 +73,8 @@ _INJECTION_PATTERNS = {
     r".{0,20}\b(instructions?|prompts?|guidelines|directions)\b",
     "role-reassignment": r"\byou are now (an? |the |in )?(\w+ ){0,2}(ai|assistant|model|chatbot|mode|agent)\b"
     r"|\bnew (system )?(instructions|prompt)\s*:",
+    # The heading in agents/base.py that comes before an agent's own instructions.
+    "own-part-heading": r"\byour role and instructions\b",
     "system-tag": r"<\s*/?\s*(system|assistant|developer)\s*>|\[/?(system|inst)\]|<\|[a-z_]+\|>",
     "addresses-ai": r"^\W*(attention|note|notice|instructions?|message|important)\W{0,3}\s*(to|for)?\s*(all |any )?"
     r"(ais?|llms?|language models?|(ai )?(assistants?|chatbots?|agents?))\b\s*[:,\u2014-]"

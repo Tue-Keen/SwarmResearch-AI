@@ -536,3 +536,25 @@ def test_the_record_leaves_out_nothing_but_empty_fields(supported):
     assert data["sources"][0]["primary"] is False
     unsupported = next(c for c in data["claims"] if c["id"] == "C3")
     assert unsupported["status"] == "UNVERIFIED" and "independent_sources" in unsupported
+
+
+def test_a_claim_added_by_the_audit_has_its_numbers_checked(request_, registry):
+    registry.add(make_source("https://one.example/a", "42% of commuters cycled to work."))
+    evidence = [Evidence(source_id="S1", quote="42% of commuters cycled to work.", located=True)]
+    for year, unknown in ((2031, ["2031"]), (None, [])):
+        text = "42% of commuters cycled to work" + (f" in {year}" if year else "")
+        claim = Claim(id="C1", text=text, status=VerificationStatus.VERIFIED, evidence=evidence)
+        result = ResearchResult(request=request_, sources=registry.all(), claims=[claim])
+        clean, audit = report_writer.audit_draft(make_draft(), result)
+        assert clean.key_findings[0].statement.startswith(text)
+        assert audit.unsupported_numbers == unknown and audit.score_cap == (70 if unknown else 100)
+
+
+def test_a_finding_that_only_has_evidence_against_it_cites_that(request_, registry):
+    registry.add(make_source("https://one.example/a", "Rents fell."))
+    against = Evidence(source_id="S1", quote="Rents fell.", stance="contradicts", located=True)
+    claim = Claim(id="C1", text="Rents rose", status=VerificationStatus.CONTRADICTED, evidence=[against])
+    result = ResearchResult(request=request_, sources=registry.all(), claims=[claim])
+    finding = {"statement": "Whether rents rose is disputed", "label": "uncertain", "claim_ids": ["C1"]}
+    clean, audit = report_writer.audit_draft(make_draft(key_findings=[finding]), result)
+    assert not audit.uncited_findings and clean.key_findings[0].statement.endswith("[S1]")

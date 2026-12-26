@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup, Comment
 from pydantic import BaseModel
 from pypdf import PdfReader
 
-from tools.http_client import FetchError, HttpClient
+from tools.http_client import FetchError, HostPaused, HttpClient
 from tools.safety import UnsafeUrlError, sanitise_content
 
 # pypdf logs every oddity in a malformed file.
@@ -92,6 +92,8 @@ class WebpageExtractor:
             try:
                 _, _, body = self.http.fetch_public(f"{origin}/robots.txt")
                 parser.parse(body.decode("utf-8", "replace").splitlines())
+            except HostPaused:
+                raise  # This says nothing about robots.txt, so it must not be remembered as an answer.
             except FetchError as error:
                 # RFC 9309: a missing file (4xx) means no restrictions, a server failure means stop.
                 missing = error.status is not None and 400 <= error.status < 500

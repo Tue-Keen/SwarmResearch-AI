@@ -225,7 +225,9 @@ class HttpClient:
                 wait = _retry_after(response)
                 if response.status_code == 429 or (response.status_code == 503 and wait is not None):
                     if wait is not None and wait > MAX_WAIT_SECONDS:
-                        self._pause(key, wait, response.status_code)
+                        # One page must not shut out its whole site for a day, for this run and later ones.
+                        rest = min(wait, PAGE_PAUSE_SECONDS) if key[0] == "page" else wait
+                        self._pause(key, rest, response.status_code)
                     elif attempt == self._retries and pause:
                         self._pause(key, pause, response.status_code)
             if attempt == self._retries:

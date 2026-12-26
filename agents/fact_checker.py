@@ -33,8 +33,9 @@ contradict it or neither. Statuses:
 - OUTDATED: it was true, but newer evidence supersedes it
 Explain each verdict in one sentence of at most 25 words. The offered evidence is already on record, so do
 not copy it out again. Under "evidence", give only quotes that are not offered yet, with stance "supports"
-or "contradicts", and any offered quote whose recorded stance is wrong, with the right one. CONTRADICTED and
-OUTDATED need a quote that shows it, offered or new. Use flags only for unsupported statistics and misleading framing.
+or "contradicts", and any offered quote whose recorded stance is wrong, with the right one. For OUTDATED,
+always give the newer quote, even if it was offered. CONTRADICTED needs a quote that contradicts the claim.
+Use flags only for unsupported statistics and misleading framing.
 """,
     output=FactCheckOutput,
     shares_material=True,

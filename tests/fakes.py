@@ -288,7 +288,7 @@ def read_request(messages: list[dict]) -> tuple[str, str]:
     prompt = "\n".join(task)
     if f"\n\n{OWN_PART}\n\n" in prompt:
         prompt, _, role = prompt.rpartition(f"\n\n{OWN_PART}\n\n")
-    return re.match(r"You are the ([\w ]+?)\.", role).group(1), prompt
+    return role.removeprefix("You are the ").partition(".")[0], prompt
 
 
 class FakeModel:

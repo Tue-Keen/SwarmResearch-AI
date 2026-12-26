@@ -16,7 +16,7 @@ from tests.fakes import FakeWeb
 from tools.academic_search import AcademicSearch
 from tools.citation_manager import SourceRegistry
 from tools.collector import Collector
-from tools.http_client import HostPaused
+from tools.http_client import FetchError, HostPaused
 from tools.web_search import build_search_provider
 from tools.webpage_extractor import WebpageExtractor
 
@@ -262,3 +262,40 @@ def test_a_page_cannot_pause_a_provider(make_http):
     with pytest.raises(HostPaused):
         http.check_page_pause("https://api.openalex.org/other")
     assert http.request_json("GET", "https://api.openalex.org/works") == {}
+
+
+def test_one_page_cannot_shut_out_its_site_for_long(make_http):
+    now = [0.0]
+
+    def answer(request):
+        busy = request.url.path == "/busy"
+        return httpx.Response(429 if busy else 200, headers={"Retry-After": "86400"} if busy else {}, text="Fine")
+
+    http = make_http(answer, clock=lambda: now[0])
+    with pytest.raises(FetchError, match="429"):
+        http.fetch_public("https://site.example/busy")
+    with pytest.raises(HostPaused):
+        http.fetch_public("https://site.example/calm")
+    now[0] += 60
+    assert http.fetch_public("https://site.example/calm")[2] == b"Fine"
+
+
+def test_a_pause_is_not_remembered_as_an_answer_from_robots_txt(make_http):
+    now, refusing = [0.0], [True]
+    http = make_http(
+        lambda r: httpx.Response(429, headers={"Retry-After": "3600"}) if refusing[0] else page_or_no_robots(r),
+        clock=lambda: now[0],
+    )
+    extractor = WebpageExtractor(http)
+    with pytest.raises(FetchError):
+        http.fetch_public("https://site.example/busy")
+    with pytest.raises(HostPaused):
+        extractor.extract("https://site.example/a")
+    refusing[0], now[0] = False, 60.0
+    assert TEXT.strip()[:40] in extractor.extract("https://site.example/a").text
+
+
+def page_or_no_robots(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/robots.txt":
+        return httpx.Response(404)
+    return httpx.Response(200, text=f"<p>{TEXT}</p>", headers={"content-type": "text/html"})

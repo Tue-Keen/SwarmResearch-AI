@@ -255,3 +255,26 @@ def test_a_vague_source_does_not_confirm_a_claims_numbers(registry):
     lowered = judge("S2", vague)
     assert lowered.status == S.PARTIALLY_VERIFIED and "does not give the claim's numbers" in lowered.explanation
     assert judge("S3", exact).status == S.VERIFIED
+
+
+def test_one_finding_in_several_wordings_is_one_claim(registry):
+    """Seen in a real run, where it made four verified claims out of one."""
+    texts = [f"Text {n}: spaced repetition helps memory, and at 3 bits, 8 bits." for n in range(1, 7)]
+    for number, text in enumerate(texts, 1):
+        registry.add(make_source(f"https://site{number}.example/x", text))
+    passages = [(f"S{n}", text) for n, text in enumerate(texts, 1)]
+    wordings = [
+        ("Spaced repetition is a method that can improve long-term memory retention.", "123456"),
+        ("Using spaced repetition is a scientifically supported strategy for improving memory retention.", "2345"),
+        ("Spaced repetition is a learning strategy that improves long-term memory.", "1234"),
+        ("Spaced repetition is a technique that helps with long-term memory.", "35"),
+    ]
+
+    def kept(statements):
+        output = ComparisonOutput(shared=[{"statement": s, "passages": [f"P{n}" for n in p]} for s, p in statements])
+        return [c.text for c in shared_claims(output, passages, ClaimCategory.SCIENTIFIC, registry)]
+
+    assert kept(wordings) == [wordings[0][0]]
+    # Other numbers or other passages make another finding.
+    other = [("Accuracy holds at 8 bits", "12"), ("Accuracy drops at 3 bits", "12"), ("Accuracy drops at 3 bits", "56")]
+    assert len(kept(other)) == 3

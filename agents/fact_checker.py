@@ -10,7 +10,7 @@ from models.research import ComparisonOutput, FactCheckOutput, PairOutput, Verdi
 from models.source import ContentStatus
 from tools.citation_manager import SourceRegistry
 from tools.numbers import amounts_in, matches, values_in
-from tools.passages import best_passages, mentions, subject_of
+from tools.passages import best_passages, mentions, subject_of, terms
 from tools.safety import wrap_untrusted
 from tools.source_evaluator import is_published_review
 
@@ -50,6 +50,7 @@ statement and list the numbers of the passages that show it.
 - Leave out a passage that is merely about the same subject, or about another method than the
 statement names.
 - Do not add numbers or names that are not in the passages. At most 4 statements, the most useful first.
+- Never state one finding twice in different words. One statement is often enough.
 - If no two sources show the same thing, return an empty list.
 """,
     output=ComparisonOutput,
@@ -72,16 +73,32 @@ def shared_claims(
     output: ComparisonOutput, passages: list[tuple[str, str]], category: ClaimCategory, registry: SourceRegistry
 ) -> list[Claim]:
     """The statements as claims, with the listed passages as evidence. Not yet known to be shared."""
-    claims = []
+    claims: list[Claim] = []
     for number, finding in enumerate(output.shared[:MOST_SHARED], 1):
         listed = {int(n) for p in finding.passages for n in re.findall(r"\d+", p)}
         chosen = [passages[n - 1] for n in sorted(listed) if 0 < n <= len(passages)]
         evidence, _ = registry.check_evidence(Evidence(source_id=s, quote=t) for s, t in chosen)
         evidence = [e for e in evidence if mentions(registry.get(e.source_id).content, subject_of(finding.statement))]
+        if any(_reworded(finding.statement, evidence, c) for c in claims):
+            continue
         if evidence and numbers_shown(finding.statement, " ".join(e.quote for e in evidence)):
             text = finding.statement
             claims.append(Claim(id=f"N{number}", text=text, category=category, importance="high", evidence=evidence))
     return claims
+
+
+def _reworded(statement: str, evidence: list[Evidence], earlier: Claim) -> bool:
+    """Whether a statement repeats an earlier one: mostly the same passages, alike words, the same numbers.
+
+    Otherwise one finding in four wordings would count as four verified claims.
+    """
+    before = {(e.source_id, e.quote) for e in earlier.evidence}
+    if sum((e.source_id, e.quote) in before for e in evidence) < 0.75 * len(evidence):
+        return False
+    if sorted(values_in(statement)) != sorted(values_in(earlier.text)):
+        return False
+    a, b = set(terms(statement)), set(terms(earlier.text))
+    return len(a & b) >= 0.4 * len(a | b)
 
 
 def numbers_shown(claim: str, passage: str) -> bool:
@@ -147,6 +164,25 @@ def claims_task(claims: list[Claim]) -> str:
     return "\n".join(lines)
 
 
+def confirming_evidence(claim: Claim, registry: SourceRegistry) -> tuple[list[Evidence], list[str]]:
+    """The supporting quotes that can confirm the whole claim, and why others were left out."""
+    readable = (ContentStatus.FULL_TEXT, ContentStatus.ABSTRACT)
+    solid = [e for e in claim.located_evidence("supports") if registry.get(e.source_id).content_status in readable]
+    subject = subject_of(claim.text)
+    about = [e for e in solid if mentions(registry.get(e.source_id).content, subject)]
+    # "It fell" does not confirm "it fell by 15%". All of a source's quotes are taken together.
+    quoted: dict[str, str] = {}
+    for item in about:
+        quoted[item.source_id] = f"{quoted.get(item.source_id, '')} {item.quote}"
+    exact = [e for e in about if numbers_shown(claim.text, quoted[e.source_id])]
+    doubts = []
+    if len(about) < len(solid):
+        doubts.append(f"a source offered as support never mentions {subject}")
+    if len(exact) < len(about):
+        doubts.append("a source offered as support does not give the claim's numbers")
+    return exact, doubts
+
+
 def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) -> Claim:
     """Apply a verdict, lowering any status the located evidence cannot carry.
 
@@ -170,20 +206,7 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
     reasons: list[str] = []
     supports = claim.located_evidence("supports")
     against = claim.located_evidence("contradicts")
-    solid = [
-        e
-        for e in supports
-        if registry.get(e.source_id).content_status in (ContentStatus.FULL_TEXT, ContentStatus.ABSTRACT)
-    ]
-    subject = subject_of(claim.text)
-    about = [e for e in solid if mentions(registry.get(e.source_id).content, subject)]
-    unrelated = len(about) < len(solid)
-    # "It fell" does not confirm "it fell by 15%". All of a source's quotes are taken together.
-    quoted: dict[str, str] = {}
-    for item in about:
-        quoted[item.source_id] = f"{quoted.get(item.source_id, '')} {item.quote}"
-    solid = [e for e in about if numbers_shown(claim.text, quoted[e.source_id])]
-    vague = len(solid) < len(about)
+    solid, doubts = confirming_evidence(claim, registry)
     origins = registry.independent_origins(solid)
     primary = any(registry.get(e.source_id).is_primary for e in solid)
     S = VerificationStatus
@@ -201,10 +224,7 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
     if status == S.VERIFIED and claim.category in HIGH_STAKES and len(origins) < 2 and not reviewed:
         status = S.PARTIALLY_VERIFIED
         reasons.append(f"{claim.category.replace('_', ' ')} claims need two independent sources whose text was read")
-        if unrelated:
-            reasons.append(f"a source offered as support never mentions {subject}")
-        if vague:
-            reasons.append("a source offered as support does not give the claim's numbers")
+        reasons += doubts
     elif status == S.VERIFIED and not primary and len(origins) < 2 and not reviewed:
         status = S.PARTIALLY_VERIFIED
         reasons.append("it rests on one secondary source or on search excerpts")

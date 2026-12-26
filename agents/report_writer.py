@@ -6,9 +6,10 @@ import json
 import re
 
 from agents.base import AgentSpec
+from agents.fact_checker import confirming_evidence
 from models.claim import Claim, VerificationStatus
-from models.report import AuditResult, EpistemicLabel, ReportDraft, ResearchResult, ReviewIssue
-from tools.citation_manager import CITATION, cited_ids, remove_unknown_citations
+from models.report import AuditResult, EpistemicLabel, KeyFinding, ReportDraft, ResearchResult, ReviewIssue
+from tools.citation_manager import CITATION, SourceRegistry, cited_ids, remove_unknown_citations
 from tools.numbers import amounts_in, matches, values_in
 
 SPEC = AgentSpec(
@@ -24,7 +25,9 @@ so write no URLs, reference list or tables. Label each key finding:
 - uncertain: thin, partial, outdated or conflicting support
 - unsupported: a claim that was made but that no evidence backs
 Never present an unverified claim as fact. Present disagreements fairly. Do not introduce numbers
-that are not in the record. Section text may use paragraphs and "- " lists, but no headings.
+that are not in the record. Begin the executive summary and the conclusions with the answer to the
+question, as far as the VERIFIED claims give one, and only then add detail. The claims are listed from the
+best supported to the least. Section text may use paragraphs and "- " lists, but no headings.
 """,
     output=ReportDraft,
 )
@@ -39,6 +42,16 @@ _PROSE = (
     "limitations",
     "conclusions",
 )
+
+
+def by_support(result: ResearchResult) -> list[tuple[Claim, int]]:
+    """Each claim with the number of independent sources behind it, the best supported first."""
+    registry = SourceRegistry(len(result.sources))
+    registry.restore(result.sources)
+    counted = [(c, len(registry.independent_origins(confirming_evidence(c, registry)[0]))) for c in result.claims]
+    order = list(VerificationStatus)
+    importance = {"high": 0, "medium": 1, "low": 2}
+    return sorted(counted, key=lambda pair: (order.index(pair[0].status), -pair[1], importance[pair[0].importance]))
 
 
 def research_record(result: ResearchResult) -> str:
@@ -64,8 +77,11 @@ def research_record(result: ResearchResult) -> str:
             c.model_dump(
                 mode="json", include={"id", "text", "category", "importance", "status", "explanation", "flags"}
             )
-            | {"evidence": [e.model_dump(include={"source_id", "quote", "stance"}) for e in c.evidence]}
-            for c in result.claims
+            | {
+                "independent_sources": count,
+                "evidence": [e.model_dump(include={"source_id", "quote", "stance"}) for e in c.evidence],
+            }
+            for c, count in by_support(result)
         ],
         "papers": [p.model_dump() for p in result.academic.papers],
         "data_points": [d.model_dump() for d in result.data_points],
@@ -137,6 +153,14 @@ def audit_draft(draft: ReportDraft, result: ResearchResult) -> tuple[ReportDraft
 
     for field in ("title", *_PROSE):
         setattr(draft, field, clean(getattr(draft, field)))
+
+    # The best supported claim must not depend on the writer noticing it.
+    ranked = by_support(result)
+    if ranked and ranked[0][0].status == VerificationStatus.VERIFIED:
+        best = ranked[0][0]
+        if not any(best.id in re.findall(r"C\d+", " ".join(f.claim_ids).upper()) for f in draft.key_findings):
+            finding = KeyFinding(statement=best.text, label=EpistemicLabel.VERIFIED_FACT, claim_ids=[best.id])
+            draft.key_findings.insert(0, finding)
 
     for finding in draft.key_findings:
         finding.statement = clean(finding.statement)

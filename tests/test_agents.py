@@ -31,11 +31,13 @@ from models.research import (
     Depth,
     PrimaryFindings,
     ResearchPlan,
+    ResearchRequest,
 )
 from orchestration.agent_manager import AgentManager, GuardedLLM
 from orchestration.state_manager import RunGuard, StateManager
 from tests import fakes
 from tests.conftest import make_source
+from tools.citation_manager import cited_ids
 
 SPECS = [
     coordinator.PLANNER,
@@ -463,3 +465,33 @@ def test_a_claim_repeated_with_a_citation_mark_is_merged(registry):
 
 def test_pointing_words_do_not_make_a_new_claim():
     assert researcher.same_claim("Accuracy degrades below that level", "Accuracy degrades below this level.")
+
+
+@pytest.fixture
+def supported():
+    """C1 rests on one source, C2 on two, C3 is not verified."""
+    quote = "Accuracy drops noticeably at 3 bits."
+    sources = [make_source(f"https://site{n}.example/x", quote, id=f"S{n}", title=f"Post {n}") for n in (1, 2)]
+
+    def claim(number, status, *ids):
+        evidence = [Evidence(source_id=i, quote=quote, located=True) for i in ids]
+        return Claim(id=f"C{number}", text=f"Statement {'abc'[number - 1]}", status=status, evidence=evidence)
+
+    S = VerificationStatus
+    claims = [claim(1, S.VERIFIED, "S1"), claim(2, S.VERIFIED, "S1", "S2"), claim(3, S.UNVERIFIED, "S1", "S2")]
+    request = ResearchRequest(topic="Quantization", question="How low can the bits go?")
+    return ResearchResult(request=request, sources=sources, claims=claims)
+
+
+def test_the_writer_gets_the_best_supported_claims_first(supported):
+    assert [(c.id, n) for c, n in report_writer.by_support(supported)] == [("C2", 2), ("C1", 1), ("C3", 2)]
+    record = report_writer.research_record(supported)
+    assert record.index('"C2"') < record.index('"C1"') < record.index('"C3"')
+
+
+@pytest.mark.parametrize(("named", "expected"), [("C1", ["C2", "C1"]), ("[C2]", ["C2"])])
+def test_the_best_supported_claim_is_always_a_key_finding(supported, named, expected):
+    finding = {"statement": "Something [S1]", "label": "verified_fact", "claim_ids": [named]}
+    clean, audit = report_writer.audit_draft(make_draft(key_findings=[finding]), supported)
+    assert [f.claim_ids[0] for f in clean.key_findings] == expected
+    assert all(cited_ids(f.statement) for f in clean.key_findings) and not audit.uncited_findings

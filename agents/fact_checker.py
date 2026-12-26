@@ -147,6 +147,25 @@ def claims_task(claims: list[Claim]) -> str:
     return "\n".join(lines)
 
 
+def confirming_evidence(claim: Claim, registry: SourceRegistry) -> tuple[list[Evidence], list[str]]:
+    """The supporting quotes that can confirm the whole claim, and why others were left out."""
+    readable = (ContentStatus.FULL_TEXT, ContentStatus.ABSTRACT)
+    solid = [e for e in claim.located_evidence("supports") if registry.get(e.source_id).content_status in readable]
+    subject = subject_of(claim.text)
+    about = [e for e in solid if mentions(registry.get(e.source_id).content, subject)]
+    # "It fell" does not confirm "it fell by 15%". All of a source's quotes are taken together.
+    quoted: dict[str, str] = {}
+    for item in about:
+        quoted[item.source_id] = f"{quoted.get(item.source_id, '')} {item.quote}"
+    exact = [e for e in about if numbers_shown(claim.text, quoted[e.source_id])]
+    doubts = []
+    if len(about) < len(solid):
+        doubts.append(f"a source offered as support never mentions {subject}")
+    if len(exact) < len(about):
+        doubts.append("a source offered as support does not give the claim's numbers")
+    return exact, doubts
+
+
 def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) -> Claim:
     """Apply a verdict, lowering any status the located evidence cannot carry.
 
@@ -170,20 +189,7 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
     reasons: list[str] = []
     supports = claim.located_evidence("supports")
     against = claim.located_evidence("contradicts")
-    solid = [
-        e
-        for e in supports
-        if registry.get(e.source_id).content_status in (ContentStatus.FULL_TEXT, ContentStatus.ABSTRACT)
-    ]
-    subject = subject_of(claim.text)
-    about = [e for e in solid if mentions(registry.get(e.source_id).content, subject)]
-    unrelated = len(about) < len(solid)
-    # "It fell" does not confirm "it fell by 15%". All of a source's quotes are taken together.
-    quoted: dict[str, str] = {}
-    for item in about:
-        quoted[item.source_id] = f"{quoted.get(item.source_id, '')} {item.quote}"
-    solid = [e for e in about if numbers_shown(claim.text, quoted[e.source_id])]
-    vague = len(solid) < len(about)
+    solid, doubts = confirming_evidence(claim, registry)
     origins = registry.independent_origins(solid)
     primary = any(registry.get(e.source_id).is_primary for e in solid)
     S = VerificationStatus
@@ -201,10 +207,7 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
     if status == S.VERIFIED and claim.category in HIGH_STAKES and len(origins) < 2 and not reviewed:
         status = S.PARTIALLY_VERIFIED
         reasons.append(f"{claim.category.replace('_', ' ')} claims need two independent sources whose text was read")
-        if unrelated:
-            reasons.append(f"a source offered as support never mentions {subject}")
-        if vague:
-            reasons.append("a source offered as support does not give the claim's numbers")
+        reasons += doubts
     elif status == S.VERIFIED and not primary and len(origins) < 2 and not reviewed:
         status = S.PARTIALLY_VERIFIED
         reasons.append("it rests on one secondary source or on search excerpts")

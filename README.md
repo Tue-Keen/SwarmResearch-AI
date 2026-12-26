@@ -102,7 +102,7 @@ A local server that answers one request at a time makes parallel agents wait the
 `LLM_TIMEOUT_SECONDS` (3600 is reasonable), and set `MAX_RUN_SECONDS=0` and `MAX_CONCURRENT_RUNS=1` on a slow computer.
 
 Tested on Windows with Gemma 4 E4B in LM Studio: a quick run with 5 sources and a short report took
-about 15 minutes at 11 tokens a second.
+about 25 to 30 minutes at 11 tokens a second.
 
 Small models often struggle here, because every agent reads long source text and must answer in
 strict JSON. Use a model with a context window of at least 32,000 tokens, make sure the server is

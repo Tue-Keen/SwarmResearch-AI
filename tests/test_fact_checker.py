@@ -5,10 +5,10 @@ from __future__ import annotations
 import pytest
 
 from agents.critical_analyst import claim_conflicts
-from agents.fact_checker import adjudicate, adjudicate_all
+from agents.fact_checker import adjudicate, adjudicate_all, numbered_passages, shared_claims
 from models.claim import Claim, ClaimCategory, Evidence
 from models.claim import VerificationStatus as S
-from models.research import FactCheckOutput, Verdict
+from models.research import ComparisonOutput, FactCheckOutput, Verdict
 from models.source import ContentStatus, SourceType
 from tests.conftest import make_source
 
@@ -164,3 +164,53 @@ def test_one_published_systematic_review_can_carry_a_scientific_claim(registry, 
     claim = check(registry, S.VERIFIED, ["S1"], category)
     assert claim.status == expected
     assert ("Rests on one systematic review" in claim.flags) == (expected == S.VERIFIED)
+
+
+# --- Findings that several sources share ----------------------------------------------------
+
+ONE = "Accuracy drops by 3-6% at 3 bits, which is noticeable on hard tasks."
+TWO = "Scalar methods lose accuracy sharply at 3 bits or fewer."
+THREE = "VPTQ loses accuracy at 3 bits."
+
+
+@pytest.fixture
+def compared(registry):
+    registry.add(make_source("https://one.example.com/x", ONE))
+    registry.add(make_source("https://two.example.org/x", TWO))
+    registry.add(make_source("https://www.example.com/y", THREE))  # The same site as the first.
+    return registry
+
+
+def shared(registry, statement, *numbers):
+    output = ComparisonOutput(shared=[{"statement": statement, "passages": list(numbers)}])
+    return shared_claims(output, [("S1", ONE), ("S2", TWO), ("S3", THREE)], ClaimCategory.SCIENTIFIC, registry)
+
+
+def test_agreement_of_independent_sources_becomes_a_claim_to_check(compared):
+    [draft] = shared(compared, "Accuracy drops noticeably at 3 bits", "P1", "P2")
+    assert {e.source_id for e in draft.evidence} == {"S1", "S2"} and all(e.located for e in draft.evidence)
+
+
+@pytest.mark.parametrize(
+    ("statement", "numbers"),
+    [
+        ("Accuracy drops noticeably at 3 bits", ["P1"]),
+        ("Accuracy drops noticeably at 3 bits", ["P1", "P3"]),
+        ("Accuracy drops noticeably at 3 bits", ["P1", "P9", "P0"]),
+        ("Accuracy drops by 12% at 3 bits", ["P1", "P2"]),
+        ("VPTQ loses accuracy at 3 bits", ["P2", "P3"]),
+    ],
+    ids=["one source", "one site", "invented passages", "invented number", "another method"],
+)
+def test_other_agreements_are_dropped(compared, statement, numbers):
+    assert shared(compared, statement, *numbers) == []
+
+
+def test_a_passage_inside_another_is_listed_once():
+    evidence = [Evidence(source_id="S1", quote="at 3 bits", located=True)]
+    claims = [Claim(id="C1", text="x", evidence=evidence)]
+    found = [
+        ("[S1] passage that may bear on C1", TWO),
+        ("[S2] passage that may bear on C1", "Accuracy falls at 3 bits."),
+    ]
+    assert numbered_passages(claims, found) == [("S1", "at 3 bits"), ("S2", "Accuracy falls at 3 bits.")]

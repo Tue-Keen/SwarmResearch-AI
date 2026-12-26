@@ -48,7 +48,7 @@ def classify_claim(text: str, given: ClaimCategory) -> ClaimCategory:
 
 _CITATION = re.compile(r"\s*\[S\d+(?:\s*,\s*S\d+)*\]")
 # Words that say how a fact is presented and never change what is claimed.
-_PRESENTATION = {"a", "an", "the", "described", "as"}
+_PRESENTATION = {"a", "an", "the", "described", "as", "this", "that", "these", "those"}
 
 
 def _wording(text: str) -> list[str]:

@@ -629,3 +629,7 @@ def test_a_result_missing_the_heart_of_the_topic_ranks_low(make_http, make_setti
     )
     on = score("Post-training methods for smaller models", "Quantization of large language models at 3 bits.")
     assert off < on
+
+
+def test_titles_escaped_twice_are_readable():
+    assert parse_html(f"<title>Size &amp;amp; Speed</title><p>{LONG}</p>", "https://x.example").title == "Size & Speed"

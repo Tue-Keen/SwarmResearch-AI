@@ -6,6 +6,7 @@ To add one: subclass ``SearchProvider``, implement ``search``, and register it i
 
 from __future__ import annotations
 
+import html
 from abc import ABC, abstractmethod
 
 from pydantic import BaseModel
@@ -36,7 +37,7 @@ class SearchProvider(ABC):
 def _hits(rows: list[dict], url: str, snippet: str, date: str) -> list[SearchHit]:
     return [
         SearchHit(
-            title=row.get("title") or row[url],
+            title=html.unescape(row.get("title") or row[url]),
             url=row[url],
             snippet=row.get(snippet) or "",
             published_at=row.get(date) or None,

@@ -53,7 +53,7 @@ flowchart TD
 | Lead Research Coordinator | Plans the work, then looks for gaps and weak conclusions |
 | Primary Research Agent | Extracts claims and quotes from official sources and journalism |
 | Academic Research Agent | Assesses papers: method, sample size, limits, disagreements |
-| Fact-Checking Agent | Gives each claim a status, with its own evidence |
+| Fact-Checking Agent | Finds what several sources agree on, then gives each claim a status, with its own evidence |
 | Critical Analysis Agent | Challenges assumptions, bias and alternative explanations |
 | Data Analysis Agent | Records figures and asks code for calculations |
 | Research Report Writer | Writes the report from the checked record |
@@ -145,7 +145,7 @@ docker compose up --build
 | Standard | up to 1 | 4 |
 | Deep | up to 2 | 8 |
 
-A standard run makes about 9 model calls, plus at least 2 for each revision.
+A standard run makes about 11 model calls, plus at least 2 for each revision.
 
 ### API
 

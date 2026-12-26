@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
+
 from agents.base import AgentSpec
-from models.claim import HIGH_STAKES, Claim, ClaimCategory, VerificationStatus
-from models.research import FactCheckOutput, Verdict
+from models.claim import HIGH_STAKES, Claim, ClaimCategory, Evidence, VerificationStatus
+from models.research import ClaimDraft, ComparisonOutput, FactCheckOutput, Verdict
 from models.source import ContentStatus
 from tools.citation_manager import SourceRegistry
+from tools.numbers import amounts_in, matches, values_in
 from tools.passages import mentions, subject_of
 from tools.source_evaluator import is_published_review
 
@@ -31,6 +34,56 @@ Use flags for unsupported statistics and misleading framing.
 """,
     output=FactCheckOutput,
 )
+
+
+COMPARER = AgentSpec(
+    key="fact_checker",
+    name="Fact-Checking-Agent",
+    description="You compare passages from different sources to find what they agree on.",
+    instructions="""
+You get numbered passages, each with its source. Find the findings that help answer the question and
+that passages from at least two different sources show, even in different words. For each, write one
+statement and list the numbers of the passages that show it.
+- Word the statement so that each listed passage on its own supports all of it. When one source says
+"3 bits" and another "below 4 bits", state only what both show.
+- Leave out a passage that is merely about the same subject, or about another method than the
+statement names.
+- Do not add numbers or names that are not in the passages. At most 4 statements, the most useful first.
+- If no two sources show the same thing, return an empty list. That is a normal result.
+""",
+    output=ComparisonOutput,
+)
+MOST_SHARED = 4
+
+
+def numbered_passages(claims: list[Claim], found: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """(source id, passage) pairs to compare: what the claims quote, then what was found for them."""
+    pairs = [(e.source_id, e.quote) for c in claims for e in c.evidence if e.located]
+    pairs += [(heading[1:].partition("]")[0], text) for heading, text in found]
+    kept: list[tuple[str, str]] = []
+    for source, text in pairs:
+        if not any(source == s and (text in t or t in text) for s, t in kept):
+            kept.append((source, text))
+    return kept
+
+
+def shared_claims(
+    output: ComparisonOutput, passages: list[tuple[str, str]], category: ClaimCategory, registry: SourceRegistry
+) -> list[ClaimDraft]:
+    """Statements that rest on passages from at least two independent sources, as claims still to be checked."""
+    drafts = []
+    for finding in output.shared[:MOST_SHARED]:
+        numbers = {int(n) for p in finding.passages for n in re.findall(r"\d+", p)}
+        chosen = [passages[n - 1] for n in sorted(numbers) if 0 < n <= len(passages)]
+        evidence, _ = registry.check_evidence(Evidence(source_id=s, quote=t) for s, t in chosen)
+        subject = subject_of(finding.statement)
+        evidence = [e for e in evidence if mentions(registry.get(e.source_id).content, subject)]
+        known = [v for e in evidence for v in values_in(e.quote)]
+        invented = [a for a in amounts_in(finding.statement) if not matches(a, known)]
+        if invented or len(registry.independent_origins(evidence)) < 2:
+            continue
+        drafts.append(ClaimDraft(text=finding.statement, category=category, importance="high", evidence=evidence))
+    return drafts
 
 
 def claims_task(claims: list[Claim]) -> str:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -42,6 +43,7 @@ from tools.citation_manager import SourceRegistry, remove_unknown_citations
 from tools.collector import Collector, evidence_pack
 from tools.numbers import values_in
 from tools.passages import passages_for_claims
+from tools.safety import wrap_untrusted
 from tools.source_evaluator import search_terms
 
 log = logging.getLogger("tueswarm.workflow")
@@ -301,6 +303,7 @@ class ResearchWorkflow:
             ]
             self._collect(queries, self._limit(0.85), verification=True)
             self._read_late_sources()
+            self._compare_sources()
         self._check_claims(self.result.claims, with_critic=True)
         self._finish("verify")
 
@@ -312,6 +315,33 @@ class ResearchWorkflow:
         self._run_research_agents(["primary"], [Subtask(agent="primary", question=self.request.question)], late)
         self._finish("late")
         self.state.stage(Stage.VERIFYING)
+
+    def _compare_sources(self) -> None:
+        """Look for findings that several sources share.
+
+        Agents that read one source at a time state what it says in its own terms, so two sources
+        that agree end up as two claims with one source each.
+        """
+        if self._done("compared"):
+            return
+        claims = self.result.claims
+        found = passages_for_claims(claims, self.registry.all(), 2 * self.settings.source_excerpt_chars)
+        passages = fact_checker.numbered_passages(claims, found)
+        if len({source for source, _ in passages}) > 1:
+            blocks = [(f"P{n} from [{source}]", text) for n, (source, text) in enumerate(passages, 1)]
+            task = f"Question: {self.request.question}\n\nNumbered passages:\n{wrap_untrusted(blocks)}"
+            try:
+                output = self.manager.run_one(fact_checker.COMPARER, task)
+            except AgentReplyError as error:
+                self.state.warn(f"The sources were not compared with each other: {error}")
+            else:
+                category = Counter(c.category for c in claims).most_common(1)[0][0]
+                shared = fact_checker.shared_claims(output, passages, category, self.registry)
+                # Beyond the usual limit, because these are the claims most worth checking.
+                limit = max(len(claims), self.settings.max_claims) + len(shared)
+                researcher.merge_claims(claims, shared, fact_checker.COMPARER.name, self.registry, limit)
+                self.state.claims(claims, len(self.checked))
+        self._finish("compared")
 
     def _check_query(self, claim: Claim) -> str:
         """The topic, then the claim's own words: a whole sentence finds nothing in most databases."""

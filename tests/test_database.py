@@ -19,7 +19,7 @@ def test_everything_survives_a_restart(make_service, request_, make_settings):
     assert reopened.load_result(run_id) == before
     assert before.final.markdown and before.plan and before.conflicts
     outputs = reopened.agent_outputs(run_id)
-    assert len(outputs) == 9 and outputs[0].agent == "Lead-Research-Coordinator"
+    assert len(outputs) == 10 and outputs[0].agent == "Lead-Research-Coordinator"
 
 
 def test_every_report_version_is_kept(make_service, request_, model):

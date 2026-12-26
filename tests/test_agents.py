@@ -459,3 +459,7 @@ def test_a_claim_repeated_with_a_citation_mark_is_merged(registry):
     ]
     researcher.merge_claims(claims, drafts, "agent", registry, 10)
     assert len(claims) == 2 and "[S" not in "".join(c.text for c in claims)
+
+
+def test_pointing_words_do_not_make_a_new_claim():
+    assert researcher.same_claim("Accuracy degrades below that level", "Accuracy degrades below this level.")

@@ -145,7 +145,7 @@ docker compose up --build
 | Standard | up to 1 | 4 |
 | Deep | up to 2 | 8 |
 
-A standard run makes about 11 model calls, plus at least 2 for each revision.
+A standard run makes about 12 model calls, plus at least 2 for each revision.
 
 ### API
 

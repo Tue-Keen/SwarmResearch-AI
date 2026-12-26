@@ -232,6 +232,15 @@ class ComparisonOutput(AgentOutput):
     shared: list[SharedFinding] = Field(default_factory=list)
 
 
+class PairAnswer(AgentOutput):
+    pair: int
+    shows: Literal["all", "part", "contradicts", "nothing"]
+
+
+class PairOutput(AgentOutput):
+    answers: list[PairAnswer] = Field(default_factory=list)
+
+
 class FactCheckOutput(AgentOutput):
     verdicts: list[Verdict] = Field(default_factory=list)
 

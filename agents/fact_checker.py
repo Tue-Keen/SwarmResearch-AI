@@ -6,11 +6,12 @@ import re
 
 from agents.base import AgentSpec
 from models.claim import HIGH_STAKES, Claim, ClaimCategory, Evidence, VerificationStatus
-from models.research import ClaimDraft, ComparisonOutput, FactCheckOutput, Verdict
+from models.research import ComparisonOutput, FactCheckOutput, PairOutput, Verdict
 from models.source import ContentStatus
 from tools.citation_manager import SourceRegistry
 from tools.numbers import amounts_in, matches, values_in
-from tools.passages import mentions, subject_of
+from tools.passages import best_passages, mentions, subject_of
+from tools.safety import wrap_untrusted
 from tools.source_evaluator import is_published_review
 
 SPEC = AgentSpec(
@@ -49,7 +50,7 @@ statement and list the numbers of the passages that show it.
 - Leave out a passage that is merely about the same subject, or about another method than the
 statement names.
 - Do not add numbers or names that are not in the passages. At most 4 statements, the most useful first.
-- If no two sources show the same thing, return an empty list. That is a normal result.
+- If no two sources show the same thing, return an empty list.
 """,
     output=ComparisonOutput,
 )
@@ -69,21 +70,71 @@ def numbered_passages(claims: list[Claim], found: list[tuple[str, str]]) -> list
 
 def shared_claims(
     output: ComparisonOutput, passages: list[tuple[str, str]], category: ClaimCategory, registry: SourceRegistry
-) -> list[ClaimDraft]:
-    """Statements that rest on passages from at least two independent sources, as claims still to be checked."""
-    drafts = []
-    for finding in output.shared[:MOST_SHARED]:
-        numbers = {int(n) for p in finding.passages for n in re.findall(r"\d+", p)}
-        chosen = [passages[n - 1] for n in sorted(numbers) if 0 < n <= len(passages)]
+) -> list[Claim]:
+    """The statements as claims, with the listed passages as evidence. Not yet known to be shared."""
+    claims = []
+    for number, finding in enumerate(output.shared[:MOST_SHARED], 1):
+        listed = {int(n) for p in finding.passages for n in re.findall(r"\d+", p)}
+        chosen = [passages[n - 1] for n in sorted(listed) if 0 < n <= len(passages)]
         evidence, _ = registry.check_evidence(Evidence(source_id=s, quote=t) for s, t in chosen)
-        subject = subject_of(finding.statement)
-        evidence = [e for e in evidence if mentions(registry.get(e.source_id).content, subject)]
-        known = [v for e in evidence for v in values_in(e.quote)]
-        invented = [a for a in amounts_in(finding.statement) if not matches(a, known)]
-        if invented or len(registry.independent_origins(evidence)) < 2:
+        evidence = [e for e in evidence if mentions(registry.get(e.source_id).content, subject_of(finding.statement))]
+        if evidence and numbers_shown(finding.statement, " ".join(e.quote for e in evidence)):
+            text = finding.statement
+            claims.append(Claim(id=f"N{number}", text=text, category=category, importance="high", evidence=evidence))
+    return claims
+
+
+def numbers_shown(claim: str, passage: str) -> bool:
+    """Whether every number in a claim is in the passage.
+
+    Years do not count, because a passage often leaves them to the text around it.
+    """
+    known = values_in(passage)
+    return all(matches(a, known) for a in amounts_in(re.sub(r"\b(?:19|20)\d{2}\b(?![.,]?\d|%)", "", claim)))
+
+
+PAIR_JUDGE = AgentSpec(
+    key="fact_checker",
+    name="Fact-Checking-Agent",
+    description="You decide whether a passage shows what a claim says.",
+    instructions="""
+You get numbered pairs of a claim and a passage from a source. Judge every pair by itself and give one
+answer for each:
+- all: the passage alone shows everything the claim says, even in other words. A passage that says
+"3 bits or fewer" shows a claim about 3 bits.
+- part: it shows only part of the claim, or something more general or more limited.
+- contradicts: it says the opposite about the same thing.
+- nothing: it is about something else, even if it uses the same words.
+When in doubt between all and part, answer part.
+""",
+    output=PairOutput,
+)
+MOST_PAIRS = 16
+
+Pair = tuple[Claim, str, str]
+
+
+def pairs_to_judge(claims: list[Claim], registry: SourceRegistry) -> list[Pair]:
+    """Each claim with the likeliest passage of up to two other sources."""
+    likely = best_passages(claims, registry.all(), per_claim=2, per_source=1)
+    return [pair for pair in likely if numbers_shown(pair[0].text, pair[2])][:MOST_PAIRS]
+
+
+def pairs_task(pairs: list[Pair]) -> str:
+    return wrap_untrusted(
+        [(f"Pair {n}. Claim: {claim.text}", f"Passage: {text}") for n, (claim, _, text) in enumerate(pairs, 1)]
+    )
+
+
+def apply_pairs(output: PairOutput, pairs: list[Pair], registry: SourceRegistry) -> None:
+    """Add the passages that show a whole claim, or contradict it, to that claim's evidence."""
+    stances = {"all": "supports", "contradicts": "contradicts"}
+    for number, answer in {a.pair: a.shows for a in output.answers}.items():
+        if not 0 < number <= len(pairs) or answer not in stances:
             continue
-        drafts.append(ClaimDraft(text=finding.statement, category=category, importance="high", evidence=evidence))
-    return drafts
+        claim, source_id, text = pairs[number - 1]
+        evidence, _ = registry.check_evidence([Evidence(source_id=source_id, quote=text, stance=stances[answer])])
+        claim.evidence += evidence
 
 
 def claims_task(claims: list[Claim]) -> str:
@@ -127,7 +178,12 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
     subject = subject_of(claim.text)
     about = [e for e in solid if mentions(registry.get(e.source_id).content, subject)]
     unrelated = len(about) < len(solid)
-    solid = about
+    # "It fell" does not confirm "it fell by 15%". All of a source's quotes are taken together.
+    quoted: dict[str, str] = {}
+    for item in about:
+        quoted[item.source_id] = f"{quoted.get(item.source_id, '')} {item.quote}"
+    solid = [e for e in about if numbers_shown(claim.text, quoted[e.source_id])]
+    vague = len(solid) < len(about)
     origins = registry.independent_origins(solid)
     primary = any(registry.get(e.source_id).is_primary for e in solid)
     S = VerificationStatus
@@ -147,6 +203,8 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
         reasons.append(f"{claim.category.replace('_', ' ')} claims need two independent sources whose text was read")
         if unrelated:
             reasons.append(f"a source offered as support never mentions {subject}")
+        if vague:
+            reasons.append("a source offered as support does not give the claim's numbers")
     elif status == S.VERIFIED and not primary and len(origins) < 2 and not reviewed:
         status = S.PARTIALLY_VERIFIED
         reasons.append("it rests on one secondary source or on search excerpts")

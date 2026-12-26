@@ -36,8 +36,8 @@ def test_complete_run(done, model):
     assert run.quality_score == 91 and run.approved
     assert run.progress.stage == Stage.DONE
     # Plan, 3 researchers, gap review, 2 verifiers, writer, reviewer.
-    assert run.progress.llm_calls == len(model.calls) == 10
-    assert run.progress.tokens_used == 10 * 1200
+    assert run.progress.llm_calls == len(model.calls) == 11
+    assert run.progress.tokens_used == 11 * 1200
     assert len(run.progress.agents) == 8
     assert set(run.progress.agents.values()) == {AgentState.DONE}
     assert run.progress.sources_found == len(result.sources) == 5
@@ -159,7 +159,7 @@ def test_evidence_problem_goes_back_to_the_responsible_agent(make_service, reque
     assert run.approved
     assert model.count("Primary Research Agent") == 2
     assert model.count("Academic Research Agent") == 1
-    assert model.count("Fact Checking Agent") == 3  # Comparing sources, checking, checking again.
+    assert model.count("Fact Checking Agent") == 4  # Comparing twice, checking, checking again.
     assert any("9,100" in c.text and c.evidence for c in result.claims)
 
 
@@ -229,7 +229,7 @@ def test_cost_limit_stops_the_run(make_service, request_, model):
 
 def test_limit_during_revision_keeps_the_finished_report(make_service, request_, model):
     model.replies["Final Quality Reviewer"] = lambda p, n: fakes.scores(60)
-    run, result = finish(make_service(max_llm_calls_per_run=10), request_)
+    run, result = finish(make_service(max_llm_calls_per_run=11), request_)
     assert run.status == RunStatus.COMPLETED and len(result.versions) == 1
     assert any("model calls was reached" in w for w in run.progress.warnings)
 
@@ -275,17 +275,17 @@ def test_runs_do_not_share_anything(make_service, request_, model):
 
 def test_a_cut_off_fact_check_is_asked_for_again(make_service, request_, model):
     model.replies["Fact Checking Agent"] = lambda p, n: (
-        json.dumps(fakes.fact_check(p, n))[:-60] if n == 2 else fakes.fact_check(p, n)
+        json.dumps(fakes.fact_check(p, n))[:-60] if n == 3 else fakes.fact_check(p, n)
     )
     _, result = finish(make_service(), request_)
-    assert model.count("Fact Checking Agent") == 3
+    assert model.count("Fact Checking Agent") == 4
     assert result.claims[0].status == S.VERIFIED
 
 
 def test_a_failed_recheck_does_not_undo_verdicts(make_service, request_, model):
     issue = {"severity": "major", "responsible": "fact_checker", "description": "Doubtful"}
     model.replies["Final Quality Reviewer"] = lambda p, n: fakes.scores(60 if n == 1 else 90, [issue])
-    model.replies["Fact Checking Agent"] = lambda p, n: fakes.fact_check(p, n) if n <= 2 else RuntimeError("timeout")
+    model.replies["Fact Checking Agent"] = lambda p, n: fakes.fact_check(p, n) if n <= 3 else RuntimeError("timeout")
     _, result = finish(make_service(), request_)
     assert result.claims[0].status == S.VERIFIED
 
@@ -348,7 +348,7 @@ def test_an_interrupted_run_resumes_after_its_last_finished_step(make_service, r
     run, result = service.repository.summary(run_id), service.repository.load_result(run_id)
     assert run.status == RunStatus.COMPLETED and run.approved, run.progress.error
     assert model.count("Lead Research Coordinator") == 2, "the plan was made again"
-    assert len(model.calls) - before < 10
+    assert len(model.calls) - before < 11
     assert len({s.id for s in result.sources}) == len(result.sources) == 5
     assert len(result.claims) == 4 and run.progress.claims_verified == 1
 
@@ -410,17 +410,14 @@ def test_sources_found_while_checking_are_read_for_findings_too(make_service, re
 
 def test_what_two_sources_agree_on_becomes_a_verified_claim(make_service, request_, model):
     """Two sources that say the same in their own terms would otherwise be two claims with one source each."""
-    statement = "42% of Norland's commuters cycled in 2023"
-
-    def numbers(prompt: str, quote: str) -> str:
-        return next(
-            f"P{n}" for n in range(1, 30) if re.search(rf"P{n} from \[S\d+\]\n[^\n]*{re.escape(quote)}", prompt)
-        )
+    statement = "In 2023, 42% of Norland's commuters cycled"
 
     def reply(prompt, call):
-        if "Numbered passages" in prompt:
-            both = [numbers(prompt, fakes.OFFICIAL_QUOTE), numbers(prompt, fakes.NEWS_QUOTE)]
-            return {"shared": [{"statement": statement, "passages": both}]}
+        if "Numbered passages" in prompt:  # Names one passage only, as small models tend to.
+            return {"shared": [{"statement": statement, "passages": ["P1"]}]}
+        if "Pair 1. Claim:" in prompt:
+            found = re.findall(r"Pair (\d+)\. Claim: ([^\n]*)", prompt)
+            return {"answers": [{"pair": n, "shows": "all" if t == statement else "nothing"} for n, t in found]}
         output = fakes.fact_check(prompt, call)
         verdict = {
             "claim_id": fakes.claim_id(prompt, "Norland's commuters"),
@@ -435,10 +432,21 @@ def test_what_two_sources_agree_on_becomes_a_verified_claim(make_service, reques
     assert claim.status == S.VERIFIED and len({e.source_id for e in claim.evidence}) == 2
 
 
+def test_a_statement_that_no_second_source_shows_is_not_added(make_service, request_, model):
+    def reply(prompt, call):
+        if "Numbered passages" in prompt:
+            return {"shared": [{"statement": "In 2023, 42% of commuters cycled there", "passages": ["P1"]}]}
+        return fakes.fact_check(prompt, call)
+
+    model.replies["Fact Checking Agent"] = reply
+    _, result = finish(make_service(), request_)
+    assert len(result.claims) == 4
+
+
 def test_a_failed_comparison_does_not_stop_the_run(make_service, request_, model):
     model.replies["Fact Checking Agent"] = lambda p, n: (
         RuntimeError("timeout") if "Numbered passages" in p else fakes.fact_check(p, n)
     )
     run, result = finish(make_service(), request_)
     assert run.status == RunStatus.COMPLETED and result.claims[0].status == S.VERIFIED
-    assert any("not compared" in w for w in run.progress.warnings)
+    assert any("not fully compared" in w for w in run.progress.warnings)

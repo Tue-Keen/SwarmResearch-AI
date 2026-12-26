@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
 
 from models.claim import Claim
 from models.source import Source
@@ -126,19 +126,17 @@ def relevant_excerpt(text: str, question: str, limit: int) -> str:
     return "\n".join(index.passages[n] for n in sorted(chosen)) or text[:limit]
 
 
-def passages_for_claims(
-    claims: list[Claim], sources: list[Source], most_chars: int, per_claim: int = 4, enough: float = 0.27
-) -> list[tuple[str, str]]:
-    """For each claim, passages from sources it does not cite yet, as (heading, passage).
+def best_passages(
+    claims: list[Claim], sources: list[Source], per_claim: int, per_source: int, enough: float = 0.27
+) -> Iterator[tuple[Claim, str, str]]:
+    """(claim, source id, passage) for the passages most like each claim, in sources it does not cite yet.
 
-    Only a word search: it shows the fact-checker where to look, and says nothing about whether a
-    passage supports the claim or contradicts it.
+    Only a word search: it shows an agent where to look, and says nothing about whether a passage
+    supports the claim or contradicts it. The most important claims come first.
     """
     pieces = [(s, p) for s in sources if s.content for p in split_passages(s.content)]
     pieces = [(s, p) for s, p in pieces if len(p) >= 25 and not is_reference(p)]
     index = PassageIndex(p for _, p in pieces)
-    found: dict[tuple[str, str], list[str]] = {}
-    used = 0
     rank = {"high": 0, "medium": 1, "low": 2}
     for claim in sorted(claims, key=lambda c: rank[c.importance]):
         subject = subject_of(claim.text)
@@ -149,16 +147,22 @@ def passages_for_claims(
         chosen: list[int] = []
         for _, number in ranked:
             source_id = pieces[number][0].id
-            if sum(pieces[n][0].id == source_id for n in chosen) < 2 and not index.repeats(number, chosen):
+            if sum(pieces[n][0].id == source_id for n in chosen) < per_source and not index.repeats(number, chosen):
                 chosen.append(number)
+                yield claim, source_id, pieces[number][1]
             if len(chosen) == per_claim:
                 break
-        for number in chosen:
-            passage = pieces[number][1]
-            key = (pieces[number][0].id, passage)
-            if key not in found:
-                if used + len(passage) > most_chars:
-                    continue
-                used += len(passage)
-            found.setdefault(key, []).append(claim.id)
+
+
+def passages_for_claims(claims: list[Claim], sources: list[Source], most_chars: int) -> list[tuple[str, str]]:
+    """Passages for an agent to read with the claims, as (heading, passage)."""
+    found: dict[tuple[str, str], list[str]] = {}
+    used = 0
+    for claim, source_id, passage in best_passages(claims, sources, per_claim=4, per_source=2):
+        key = (source_id, passage)
+        if key not in found:
+            if used + len(passage) > most_chars:
+                continue
+            used += len(passage)
+        found.setdefault(key, []).append(claim.id)
     return [(f"[{source}] passage that may bear on {', '.join(ids)}", text) for (source, text), ids in found.items()]

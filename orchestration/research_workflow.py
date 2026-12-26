@@ -27,6 +27,7 @@ from models.report import AuditResult, QualityReview, ReportDraft, ReportVersion
 from models.research import (
     DEPTH_PROFILES,
     AcademicFindings,
+    ClaimDraft,
     CriticalAnalysis,
     DataFindings,
     Depth,
@@ -317,30 +318,38 @@ class ResearchWorkflow:
         self.state.stage(Stage.VERIFYING)
 
     def _compare_sources(self) -> None:
-        """Look for findings that several sources share.
+        """Look for what several sources agree on, in two short steps that small models can manage.
 
         Agents that read one source at a time state what it says in its own terms, so two sources
-        that agree end up as two claims with one source each.
+        that agree end up as two claims with one source each. First ask for statements that fit
+        several passages. Then pair every claim with the likeliest passages of other sources and
+        ask of each pair whether the passage shows the claim.
         """
         if self._done("compared"):
             return
         claims = self.result.claims
         found = passages_for_claims(claims, self.registry.all(), 2 * self.settings.source_excerpt_chars)
         passages = fact_checker.numbered_passages(claims, found)
-        if len({source for source, _ in passages}) > 1:
-            blocks = [(f"P{n} from [{source}]", text) for n, (source, text) in enumerate(passages, 1)]
-            task = f"Question: {self.request.question}\n\nNumbered passages:\n{wrap_untrusted(blocks)}"
-            try:
+        shared: list[Claim] = []
+        try:
+            if len({source for source, _ in passages}) > 1:
+                blocks = [(f"P{n} from [{source}]", text) for n, (source, text) in enumerate(passages, 1)]
+                task = f"Question: {self.request.question}\n\nNumbered passages:\n{wrap_untrusted(blocks)}"
                 output = self.manager.run_one(fact_checker.COMPARER, task)
-            except AgentReplyError as error:
-                self.state.warn(f"The sources were not compared with each other: {error}")
-            else:
                 category = Counter(c.category for c in claims).most_common(1)[0][0]
                 shared = fact_checker.shared_claims(output, passages, category, self.registry)
-                # Beyond the usual limit, because these are the claims most worth checking.
-                limit = max(len(claims), self.settings.max_claims) + len(shared)
-                researcher.merge_claims(claims, shared, fact_checker.COMPARER.name, self.registry, limit)
-                self.state.claims(claims, len(self.checked))
+            if pairs := fact_checker.pairs_to_judge([*shared, *claims], self.registry):
+                answers = self.manager.run_one(fact_checker.PAIR_JUDGE, fact_checker.pairs_task(pairs))
+                fact_checker.apply_pairs(answers, pairs, self.registry)
+        except AgentReplyError as error:
+            self.state.warn(f"The sources were not fully compared with each other: {error}")
+        # A new statement is only worth adding if sources do share it.
+        shared = [c for c in shared if len(self.registry.independent_origins(c.located_evidence("supports"))) > 1]
+        # Beyond the usual limit, because these are the claims most worth checking.
+        limit = max(len(claims), self.settings.max_claims) + len(shared)
+        drafts = [ClaimDraft(**c.model_dump(include={"text", "category", "importance", "evidence"})) for c in shared]
+        researcher.merge_claims(claims, drafts, fact_checker.COMPARER.name, self.registry, limit)
+        self.state.claims(claims, len(self.checked))
         self._finish("compared")
 
     def _check_query(self, claim: Claim) -> str:

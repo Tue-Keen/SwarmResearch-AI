@@ -495,3 +495,66 @@ def test_the_best_supported_claim_is_always_a_key_finding(supported, named, expe
     clean, audit = report_writer.audit_draft(make_draft(key_findings=[finding]), supported)
     assert [f.claim_ids[0] for f in clean.key_findings] == expected
     assert all(cited_ids(f.statement) for f in clean.key_findings) and not audit.uncited_findings
+
+
+@pytest.mark.parametrize(
+    ("statement", "label"),
+    [
+        ("Quantization to 4 bits keeps good accuracy in some settings [S1]", "verified_fact"),
+        ("In some settings, 4-bit models stay about as accurate, as the sources agree [S1]", "verified_fact"),
+        ("4 bits keeps good accuracy, such as within 0.5 points for an OPT-175B model [S1]", "uncertain"),
+        ("GPTQ-X at 4 bits keeps good accuracy [S1]", "uncertain"),
+    ],
+)
+def test_a_detail_added_to_a_verified_claim_is_not_a_verified_fact(request_, registry, statement, label):
+    """Gemma put figures from a partly verified claim into a finding that named only the verified one."""
+    text = "Quantization to 4 bits keeps good accuracy. GPTQ-X on OPT-175B was within 0.5 points."
+    registry.add(make_source("https://one.example/a", text))
+    claim = Claim(
+        id="C1",
+        text="Quantization to 4 bits keeps good accuracy in some settings",
+        status=VerificationStatus.VERIFIED,
+        evidence=[Evidence(source_id="S1", quote="Quantization to 4 bits keeps good accuracy.", located=True)],
+    )
+    result = ResearchResult(request=request_, sources=registry.all(), claims=[claim])
+    finding = {"statement": statement, "label": "verified_fact", "claim_ids": ["C1"]}
+    clean, _ = report_writer.audit_draft(
+        ReportDraft.model_validate(fakes.draft("") | {"key_findings": [finding]}), result
+    )
+    assert [f.label for f in clean.key_findings][-1] == label
+    # The verified claim itself is still reported as one.
+    assert clean.key_findings[0].label == "verified_fact" and "0.5" not in clean.key_findings[0].statement
+
+
+def test_the_record_leaves_out_nothing_but_empty_fields(supported):
+    ending = "but only in adults under 40."
+    supported.claims[1].evidence[0].quote = "It lowered the relapse rate. " * 15 + ending
+    supported.academic.papers = []
+    record = report_writer.research_record(supported)
+    data = json.loads(record.partition("\n")[2])
+    assert ending in record and "papers" not in data and "flags" not in data["claims"][0]
+    assert data["sources"][0]["primary"] is False
+    unsupported = next(c for c in data["claims"] if c["id"] == "C3")
+    assert unsupported["status"] == "UNVERIFIED" and "independent_sources" in unsupported
+
+
+def test_a_claim_added_by_the_audit_has_its_numbers_checked(request_, registry):
+    registry.add(make_source("https://one.example/a", "42% of commuters cycled to work."))
+    evidence = [Evidence(source_id="S1", quote="42% of commuters cycled to work.", located=True)]
+    for year, unknown in ((2031, ["2031"]), (None, [])):
+        text = "42% of commuters cycled to work" + (f" in {year}" if year else "")
+        claim = Claim(id="C1", text=text, status=VerificationStatus.VERIFIED, evidence=evidence)
+        result = ResearchResult(request=request_, sources=registry.all(), claims=[claim])
+        clean, audit = report_writer.audit_draft(make_draft(), result)
+        assert clean.key_findings[0].statement.startswith(text)
+        assert audit.unsupported_numbers == unknown and audit.score_cap == (70 if unknown else 100)
+
+
+def test_a_finding_that_only_has_evidence_against_it_cites_that(request_, registry):
+    registry.add(make_source("https://one.example/a", "Rents fell."))
+    against = Evidence(source_id="S1", quote="Rents fell.", stance="contradicts", located=True)
+    claim = Claim(id="C1", text="Rents rose", status=VerificationStatus.CONTRADICTED, evidence=[against])
+    result = ResearchResult(request=request_, sources=registry.all(), claims=[claim])
+    finding = {"statement": "Whether rents rose is disputed", "label": "uncertain", "claim_ids": ["C1"]}
+    clean, audit = report_writer.audit_draft(make_draft(key_findings=[finding]), result)
+    assert not audit.uncited_findings and clean.key_findings[0].statement.endswith("[S1]")

@@ -9,6 +9,7 @@ from agents.fact_checker import (
     adjudicate,
     adjudicate_all,
     apply_pairs,
+    claims_task,
     numbered_passages,
     pairs_to_judge,
     shared_claims,
@@ -313,3 +314,20 @@ def test_the_comparers_other_passages_are_still_to_be_judged():
     # A statement that repeats a claim is not added; its passages are judged for that claim.
     claim = Claim(id="C1", text=f"{text}.", evidence=[Evidence(source_id="S1", quote=SHOWN)])
     assert split_unjudged([shared(text)], [claim]) == ([], [(claim, "S2", STUDIED)])
+
+
+def test_a_second_check_need_not_repeat_quotes_on_record(sources):
+    """The fact-checker is told not to copy out what is already there."""
+    verdict = Verdict(claim_id="C1", status=S.OUTDATED, explanation="Because.")
+    assert adjudicate(check(sources, S.OUTDATED, ["S1"]), verdict, sources).status == S.OUTDATED
+    verdict = Verdict(claim_id="C1", status=S.CONTRADICTED, explanation="Because.")
+    assert adjudicate(check(sources, S.CONTRADICTED, against=["S1"]), verdict, sources).status == S.CONTRADICTED
+
+
+def test_the_checker_sees_how_a_quote_was_read_and_can_correct_it(sources):
+    claim = check(sources, S.VERIFIED, ["S1"], against=["S3"])
+    task = claims_task([claim])
+    assert "[S1], recorded as supports" in task and "[S3], recorded as contradicts" in task
+    right = Evidence(source_id="S3", quote=TEXT, stance="supports")
+    verdict = Verdict(claim_id="C1", status=S.VERIFIED, explanation="Because.", evidence=[right])
+    assert adjudicate(claim, verdict, sources).status == S.VERIFIED

@@ -17,13 +17,14 @@ SPEC = AgentSpec(
     name="Data-Analysis-Agent",
     description="You analyse the quantitative evidence.",
     instructions="""
-Work on the subtasks marked [data]. Record each useful number as a data point with the exact
-quote that contains it. Give metrics, entities and periods the same names across sources so they
+Work on the subtasks marked [data]. Record the numbers that help answer the question, at most 8, as data
+points with the exact quote that contains each. Give metrics, entities and periods the same names across sources so they
 can be compared. Request calculations by data point id; software does the arithmetic, so never
 compute or estimate a number yourself. If a source calls a number an estimate or a projection,
 say so in the metric name. Describe trends only across periods you have data for, citing [S#].
 """,
     output=DataFindings,
+    shares_material=True,
 )
 
 CONFLICT_TOLERANCE = 0.05

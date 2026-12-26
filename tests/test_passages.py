@@ -154,3 +154,24 @@ def test_claims_with_other_evidence_or_other_endings_are_kept_apart(registry):
     drafts = [ClaimDraft(text=t, evidence=[Evidence(source_id="S1", quote=q)]) for t, q in pairs]
     researcher.merge_claims(claims, drafts, "agent", registry, 10)
     assert len(claims) == 3
+
+
+@pytest.mark.parametrize(
+    ("other", "kept"),
+    [
+        ("The GPTQ method compresses large models to 4 bits on consumer hardware", 1),
+        ("GPTQ can compress large models to 4 bits on consumer hardware quickly", 1),
+        ("The GPTQ method can compress large models to 3 bits on consumer hardware", 2),
+        ("The AWQQ method can compress large models to 4 bits on consumer hardware", 2),
+        ("The GPTQ method cannot compress large models to 4 bits on consumer hardware", 2),
+        ("The GPTQ method can improve large models to 4 bits on consumer hardware", 2),
+    ],
+)
+def test_only_a_claim_that_says_the_same_is_merged(registry, other, kept):
+    quote = "The GPTQ and AWQQ methods compress large models to 4 or 3 bits on consumer hardware."
+    registry.add(make_source("https://one.example/a", quote))
+    first = "The GPTQ method can compress large models to 4 bits on consumer hardware"
+    claims: list[Claim] = []
+    drafts = [ClaimDraft(text=t, evidence=[Evidence(source_id="S1", quote=quote)]) for t in (first, other)]
+    researcher.merge_claims(claims, drafts, "agent", registry, 10)
+    assert len(claims) == kept

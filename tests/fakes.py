@@ -15,6 +15,8 @@ from collections.abc import Callable
 import httpx
 import litellm
 
+from agents.base import OWN_PART
+
 FILLER = "<p>" + "The transport survey is repeated every year and its method is described in an annex. " * 4 + "</p>"
 OFFICIAL_QUOTE = "In 2023, 42% of commuters in Norland cycled to work."
 OLD_QUOTE = "In 2019, the share was 30%."
@@ -280,6 +282,15 @@ def review(prompt: str, call: int) -> dict:
     return scores(91)
 
 
+def read_request(messages: list[dict]) -> tuple[str, str]:
+    """The agent's name and its task. Its role is in the system message, or after a task that others share."""
+    role, *task = (str(m["content"]) for m in messages)
+    prompt = "\n".join(task)
+    if f"\n\n{OWN_PART}\n\n" in prompt:
+        prompt, _, role = prompt.rpartition(f"\n\n{OWN_PART}\n\n")
+    return role.removeprefix("You are the ").partition(".")[0], prompt
+
+
 class FakeModel:
     """Stands in for LiteLLM's completion functions and answers in each agent's place."""
 
@@ -309,9 +320,7 @@ class FakeModel:
         return "\n".join(str(m["content"]) for m in found[call]["messages"])
 
     def _answer(self, params: dict):
-        system = params["messages"][0]["content"]
-        name = re.match(r"You are the ([\w ]+?)\.", system).group(1)
-        prompt = "\n".join(str(m["content"]) for m in params["messages"][1:])
+        name, prompt = read_request(params["messages"])
         with self._lock:
             self.calls.append((name, params))
             number = self.count(name)

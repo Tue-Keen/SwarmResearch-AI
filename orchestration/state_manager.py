@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from config.metrics import METRICS
 from config.settings import Settings
 from models.claim import Claim, VerificationStatus
-from models.research import AgentState, RunProgress, RunStatus, Stage
+from models.research import AgentState, AgentUse, RunProgress, RunStatus, Stage
 
 log = logging.getLogger("tueswarm.state")
 
@@ -42,6 +42,7 @@ class StateManager:
         self._label = f"Run {run_id[:8]}: " if run_id else ""
         self._fields = {"run_id": run_id} if run_id else {}
         self._lock = threading.RLock()
+        self._stage_began: float | None = None
 
     def update(self, **values) -> None:
         with self._lock:
@@ -52,11 +53,30 @@ class StateManager:
         log.info("%sstage %s", self._label, stage, extra=self._fields | {"stage": stage.value})
         now = datetime.now(UTC)
         started = self.progress.started_at or now
-        self.update(stage=stage, status=RunStatus.RUNNING, started_at=started, stage_started_at=now)
+        seconds = self.stage_seconds()
+        self._stage_began = time.monotonic()
+        self.update(
+            stage=stage, status=RunStatus.RUNNING, started_at=started, stage_started_at=now, stage_seconds=seconds
+        )
+
+    def stage_seconds(self) -> dict[Stage, float]:
+        """Time spent in every stage, including the current one until now. A stage can come back."""
+        seconds = dict(self.progress.stage_seconds)
+        if self._stage_began is not None:
+            stage = self.progress.stage
+            seconds[stage] = round(seconds.get(stage, 0) + time.monotonic() - self._stage_began, 3)
+        return seconds
 
     def agent(self, name: str, state: AgentState) -> None:
         with self._lock:
             self.update(agents={**self.progress.agents, name: state})
+
+    def agent_used(self, name: str, **amounts: float) -> None:
+        """Add to an agent's use. A zero adds nothing: Swarms gives it for tokens that were not reported."""
+        with self._lock:
+            use = self.progress.agent_use.get(name, AgentUse())
+            totals = {k: round((getattr(use, k) or 0) + v, 3) for k, v in amounts.items() if v}
+            self.update(agent_use={**self.progress.agent_use, name: use.model_copy(update=totals)})
 
     def warn(self, message: str) -> None:
         with self._lock:
@@ -138,10 +158,11 @@ class RunGuard:
         self._state.update(llm_calls=calls)
         self._state.agent(agent, AgentState.RUNNING)
 
-    def after_call(self, agent: str, ok: bool) -> None:
+    def after_call(self, agent: str, ok: bool, seconds: float) -> None:
+        self._state.agent_used(agent, calls=1, seconds=seconds)
         self._state.agent(agent, AgentState.DONE if ok else AgentState.FAILED)
 
-    def add_usage(self, usage: dict) -> None:
+    def add_usage(self, agent: str, usage: dict) -> None:
         with self._lock:
             self.input_tokens += usage.get("input_tokens", 0) or 0
             self.output_tokens += usage.get("output_tokens", 0) or 0
@@ -152,3 +173,4 @@ class RunGuard:
                 "cost_usd": round(self.cost_usd, 6),
             }
         self._state.update(**values)
+        self._state.agent_used(agent, **{k: usage.get(k) for k in ("input_tokens", "output_tokens")})

@@ -16,7 +16,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-from tests.fakes import BLOG_QUOTE, NEWS_QUOTE, OFFICIAL_QUOTE, OLD_QUOTE, SEARCH_HITS, FakeModel
+from tests.fakes import BLOG_QUOTE, NEWS_QUOTE, OFFICIAL_QUOTE, OLD_QUOTE, SEARCH_HITS, FakeModel, read_request
 
 # The application refuses to open pages on private networks, so the text comes with the search
 # results. Names under .invalid never resolve.
@@ -57,7 +57,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.control = body
             self._send({"status": "ok"})
             return
-        agent = body["messages"][0]["content"].removeprefix("You are the ").partition(".")[0]
+        agent, _ = read_request(body["messages"])
         control = self.server.control
         if control.get("slow_agent") in (agent, "any"):
             time.sleep(control["delay"])

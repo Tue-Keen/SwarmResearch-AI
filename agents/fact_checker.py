@@ -11,7 +11,7 @@ from models.research import ComparisonOutput, FactCheckOutput, PairOutput, Verdi
 from models.source import ContentStatus
 from tools.citation_manager import SourceRegistry
 from tools.numbers import amounts_in, matches, values_in
-from tools.passages import best_passages, mentions, subject_of, terms
+from tools.passages import best_passages, mentions, states_outcome, subject_of, terms
 from tools.safety import wrap_untrusted
 from tools.source_evaluator import is_published_review
 
@@ -31,10 +31,14 @@ contradict it or neither. Statuses:
 - CONTRADICTED: credible evidence conflicts with it
 - UNVERIFIED: nothing supplied supports it
 - OUTDATED: it was true, but newer evidence supersedes it
-Always explain the verdict and quote the evidence for it, with stance "supports" or "contradicts".
-Use flags for unsupported statistics and misleading framing.
+Explain each verdict in one sentence of at most 25 words. The offered evidence is already on record, so do
+not copy it out again. Under "evidence", give only quotes that are not offered yet, with stance "supports"
+or "contradicts", and any offered quote whose recorded stance is wrong, with the right one. For OUTDATED,
+always give the newer quote, even if it was offered. CONTRADICTED needs a quote that contradicts the claim.
+Use flags only for unsupported statistics and misleading framing.
 """,
     output=FactCheckOutput,
+    shares_material=True,
 )
 
 
@@ -102,22 +106,12 @@ def _reworded(statement: str, evidence: list[Evidence], earlier: Claim) -> bool:
     return len(a & b) >= 0.4 * len(a | b)
 
 
-# Words that say how something turned out: worse, better or the same.
-_OUTCOME = re.compile(
-    r"\b(?:drop|declin|los[est]|degrad|decreas|reduc|lower|fall|fell|worse|suffer|deteriorat|fewer|less|weak|fail"
-    r"|collaps|down\b|increas|improv|gain|ris[ei]|rose|higher|grow|grew|better|enhanc|boost|superior|outperform"
-    r"|benefi|effective|up\b|maintain|preserv|retain|retention|surviv|same\b|similar|near|comparabl|unchanged"
-    r"|stable|robust|minimal|negligibl|mixed|significant)",
-    re.IGNORECASE,
-)
-
-
 def outcome_shown(claim: str, passage: str) -> bool:
     """A passage that never says how something turned out cannot confirm a claim that does.
 
     "We study 3-bit methods" does not show that they lose little accuracy, though small models say so.
     """
-    return not _OUTCOME.search(claim) or bool(_OUTCOME.search(passage))
+    return not states_outcome(claim) or states_outcome(passage)
 
 
 def numbers_shown(claim: str, passage: str) -> bool:
@@ -200,7 +194,7 @@ def claims_task(claims: list[Claim]) -> str:
     lines = ["Claims to check:"]
     for claim in claims:
         lines.append(f"- {claim.id} ({claim.category}, {claim.importance} importance): {claim.text}")
-        lines += [f'    offered evidence [{e.source_id}]: "{e.quote}"' for e in claim.evidence]
+        lines += [f'    offered evidence [{e.source_id}], recorded as {e.stance}: "{e.quote}"' for e in claim.evidence]
         if not claim.evidence:
             lines.append("    offered evidence: none that could be located")
     return "\n".join(lines)
@@ -238,6 +232,7 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
         claim.explanation = "The fact-checker returned no verdict on this claim."
         return claim
 
+    before = claim.status
     evidence, rejected = registry.check_evidence(verdict.evidence)
     # The fact-checker's reading of a passage replaces that of the agent that made the claim.
     read_again = {(e.source_id, e.quote) for e in evidence}
@@ -276,7 +271,8 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
     if status == S.CONTRADICTED and not against:
         status = S.UNVERIFIED
         reasons.append("the contradicting evidence could not be located")
-    if status == S.OUTDATED and not evidence:
+    # On a second check the quote that shows it is on record already, and is not asked for again.
+    if status == S.OUTDATED and not (evidence or against or before == S.OUTDATED):
         status = S.UNVERIFIED
         reasons.append("no located evidence shows that it has been superseded")
 

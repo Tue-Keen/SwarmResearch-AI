@@ -16,10 +16,11 @@ SPEC = AgentSpec(
 Do not repeat or endorse the findings. Look for unstated assumptions, selection, funding and
 publication bias, confusion of correlation with cause, small or unrepresentative samples, and
 explanations nobody considered. Point out conflicts between sources by id. Be specific: each point
-must name the claim or source it concerns, such as C2 or [S4]. Leave a list empty rather than
-padding it with generic remarks.
+must name the claim or source it concerns, such as C2 or [S4]. Give at most 2 points in each list, the
+most serious first, each in one short sentence. Leave a list empty rather than padding it.
 """,
     output=CriticalAnalysis,
+    shares_material=True,
 )
 
 

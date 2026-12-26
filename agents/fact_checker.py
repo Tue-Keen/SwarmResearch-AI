@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from agents.base import AgentSpec
 from models.claim import HIGH_STAKES, Claim, ClaimCategory, Evidence, VerificationStatus
@@ -101,6 +102,24 @@ def _reworded(statement: str, evidence: list[Evidence], earlier: Claim) -> bool:
     return len(a & b) >= 0.4 * len(a | b)
 
 
+# Words that say how something turned out: worse, better or the same.
+_OUTCOME = re.compile(
+    r"\b(?:drop|declin|los[est]|degrad|decreas|reduc|lower|fall|fell|worse|suffer|deteriorat|fewer|less|weak|fail"
+    r"|collaps|down\b|increas|improv|gain|ris[ei]|rose|higher|grow|grew|better|enhanc|boost|superior|outperform"
+    r"|benefi|effective|up\b|maintain|preserv|retain|retention|surviv|same\b|similar|near|comparabl|unchanged"
+    r"|stable|robust|minimal|negligibl|mixed|significant)",
+    re.IGNORECASE,
+)
+
+
+def outcome_shown(claim: str, passage: str) -> bool:
+    """A passage that never says how something turned out cannot confirm a claim that does.
+
+    "We study 3-bit methods" does not show that they lose little accuracy, though small models say so.
+    """
+    return not _OUTCOME.search(claim) or bool(_OUTCOME.search(passage))
+
+
 def numbers_shown(claim: str, passage: str) -> bool:
     """Whether every number in a claim is in the passage.
 
@@ -131,10 +150,33 @@ MOST_PAIRS = 16
 Pair = tuple[Claim, str, str]
 
 
-def pairs_to_judge(claims: list[Claim], registry: SourceRegistry) -> list[Pair]:
-    """Each claim with the likeliest passage of up to two other sources."""
-    likely = best_passages(claims, registry.all(), per_claim=2, per_source=1)
-    return [pair for pair in likely if numbers_shown(pair[0].text, pair[2])][:MOST_PAIRS]
+def split_unjudged(shared: list[Claim], claims: list[Claim]) -> tuple[list[Claim], list[Pair]]:
+    """Take the comparer at its word for one source only. Its other passages are still to be judged.
+
+    A statement that repeats an existing claim is dropped, and its passages are judged for that claim.
+    """
+    new, pairs = [], []
+    for statement in shared:
+        wanted = set(terms(statement.text))
+        closest = max(statement.evidence, key=lambda e: len(wanted & set(terms(e.quote)))).source_id
+        others = [e for e in statement.evidence if e.source_id != closest]
+        statement.evidence = [e for e in statement.evidence if e.source_id == closest]
+        same = next((c for c in claims if _reworded(statement.text, statement.evidence, c)), None)
+        target = same or statement
+        cited = {e.source_id for e in target.evidence}
+        pairs += [(target, e.source_id, e.quote) for e in others if e.source_id not in cited]
+        if not same:
+            new.append(statement)
+    return new, pairs
+
+
+def pairs_to_judge(claims: list[Claim], registry: SourceRegistry, listed: Sequence[Pair] = ()) -> list[Pair]:
+    """The passages listed for a claim, then the likeliest passage of up to two other sources for each."""
+    likely = [*listed, *best_passages(claims, registry.all(), per_claim=2, per_source=1)]
+    unique = {(id(claim), source, text): (claim, source, text) for claim, source, text in likely}
+    return [p for p in unique.values() if numbers_shown(p[0].text, p[2]) and outcome_shown(p[0].text, p[2])][
+        :MOST_PAIRS
+    ]
 
 
 def pairs_task(pairs: list[Pair]) -> str:
@@ -175,12 +217,15 @@ def confirming_evidence(claim: Claim, registry: SourceRegistry) -> tuple[list[Ev
     for item in about:
         quoted[item.source_id] = f"{quoted.get(item.source_id, '')} {item.quote}"
     exact = [e for e in about if numbers_shown(claim.text, quoted[e.source_id])]
+    telling = [e for e in exact if outcome_shown(claim.text, quoted[e.source_id])]
     doubts = []
     if len(about) < len(solid):
         doubts.append(f"a source offered as support never mentions {subject}")
     if len(exact) < len(about):
         doubts.append("a source offered as support does not give the claim's numbers")
-    return exact, doubts
+    if len(telling) < len(exact):
+        doubts.append("a source offered as support only touches the subject and gives no result")
+    return telling, doubts
 
 
 def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) -> Claim:

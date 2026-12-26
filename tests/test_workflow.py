@@ -408,16 +408,20 @@ def test_sources_found_while_checking_are_read_for_findings_too(make_service, re
     assert claim.id in model.prompt_of("Fact Checking Agent")
 
 
-def test_what_two_sources_agree_on_becomes_a_verified_claim(make_service, request_, model):
-    """Two sources that say the same in their own terms would otherwise be two claims with one source each."""
+@pytest.mark.parametrize("judged", ["all", "part"])
+def test_a_shared_finding_needs_every_other_passage_judged(make_service, request_, model, judged):
+    """The comparer's own list is not enough: small models list passages that only touch the subject."""
     statement = "In 2023, 42% of Norland's commuters cycled"
 
+    def primary(prompt, call):  # Leaves out the claim that the statement would repeat.
+        return {"claims": fakes.primary(prompt, call)["claims"][1:]}
+
     def reply(prompt, call):
-        if "Numbered passages" in prompt:  # Names one passage only, as small models tend to.
-            return {"shared": [{"statement": statement, "passages": ["P1"]}]}
+        if "Numbered passages" in prompt:
+            return {"shared": [{"statement": statement, "passages": [f"P{n}" for n in range(1, 30)]}]}
         if "Pair 1. Claim:" in prompt:
             found = re.findall(r"Pair (\d+)\. Claim: ([^\n]*)", prompt)
-            return {"answers": [{"pair": n, "shows": "all" if t == statement else "nothing"} for n, t in found]}
+            return {"answers": [{"pair": n, "shows": judged if t == statement else "nothing"} for n, t in found]}
         output = fakes.fact_check(prompt, call)
         verdict = {
             "claim_id": fakes.claim_id(prompt, "Norland's commuters"),
@@ -426,10 +430,11 @@ def test_what_two_sources_agree_on_becomes_a_verified_claim(make_service, reques
         }
         return {"verdicts": [*output["verdicts"], verdict]}
 
+    model.replies["Primary Research Agent"] = primary
     model.replies["Fact Checking Agent"] = reply
-    _, result = finish(make_service(max_claims=3), request_)
-    claim = next(c for c in result.claims if c.text == statement)
-    assert claim.status == S.VERIFIED and len({e.source_id for e in claim.evidence}) == 2
+    _, result = finish(make_service(), request_)
+    found = [c for c in result.claims if c.text == statement]
+    assert [c.status for c in found] == ([S.VERIFIED] if judged == "all" else [])
 
 
 def test_a_statement_that_no_second_source_shows_is_not_added(make_service, request_, model):

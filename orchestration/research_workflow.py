@@ -331,6 +331,7 @@ class ResearchWorkflow:
         found = passages_for_claims(claims, self.registry.all(), 2 * self.settings.source_excerpt_chars)
         passages = fact_checker.numbered_passages(claims, found)
         shared: list[Claim] = []
+        listed: list[fact_checker.Pair] = []
         try:
             if len({source for source, _ in passages}) > 1:
                 blocks = [(f"P{n} from [{source}]", text) for n, (source, text) in enumerate(passages, 1)]
@@ -338,13 +339,18 @@ class ResearchWorkflow:
                 output = self.manager.run_one(fact_checker.COMPARER, task)
                 category = Counter(c.category for c in claims).most_common(1)[0][0]
                 shared = fact_checker.shared_claims(output, passages, category, self.registry)
-            if pairs := fact_checker.pairs_to_judge([*shared, *claims], self.registry):
+                shared, listed = fact_checker.split_unjudged(shared, claims)
+            if pairs := fact_checker.pairs_to_judge([*shared, *claims], self.registry, listed):
                 answers = self.manager.run_one(fact_checker.PAIR_JUDGE, fact_checker.pairs_task(pairs))
                 fact_checker.apply_pairs(answers, pairs, self.registry)
         except AgentReplyError as error:
             self.state.warn(f"The sources were not fully compared with each other: {error}")
         # A new statement is only worth adding if sources do share it.
-        shared = [c for c in shared if len(self.registry.independent_origins(c.located_evidence("supports"))) > 1]
+        shared = [
+            c
+            for c in shared
+            if len(self.registry.independent_origins(fact_checker.confirming_evidence(c, self.registry)[0])) > 1
+        ]
         # Beyond the usual limit, because these are the claims most worth checking.
         limit = max(len(claims), self.settings.max_claims) + len(shared)
         drafts = [ClaimDraft(**c.model_dump(include={"text", "category", "importance", "evidence"})) for c in shared]

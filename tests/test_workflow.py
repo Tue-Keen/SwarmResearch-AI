@@ -469,7 +469,7 @@ def test_a_report_that_cannot_pass_is_not_rewritten(make_service, request_, mode
     run, result = finish(make_service(), request_)
     assert len(result.versions) == 1 and run.quality_score == 60 and not run.approved
     assert run.progress.revision == 0
-    assert any("was not rewritten" in w for w in run.progress.warnings)
+    assert any("No other version was written" in w for w in run.progress.warnings)
 
 
 @pytest.mark.parametrize("severity", ["major", "critical"])

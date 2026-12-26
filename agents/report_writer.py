@@ -12,6 +12,7 @@ from models.claim import Claim, VerificationStatus
 from models.report import AuditResult, EpistemicLabel, KeyFinding, ReportDraft, ResearchResult, ReviewIssue
 from tools.citation_manager import CITATION, SourceRegistry, cited_ids, remove_unknown_citations
 from tools.numbers import amounts_in, matches, values_in
+from tools.passages import mentions, subject_of
 
 SPEC = AgentSpec(
     key="writer",
@@ -153,6 +154,21 @@ def unknown_numbers(text: str, known: list[float]) -> list[str]:
     return list(dict.fromkeys(a.text for a in amounts_in(text) if not matches(a, known)))
 
 
+def _says_more(statement: str, backing: list[Claim]) -> bool:
+    """Whether a finding adds a number or a distinctive name to the claims it rests on.
+
+    "4 bits keeps accuracy" may be verified while the "0.5 points" added as an example is not.
+    """
+    text = " ".join(c.text for c in backing)
+    return bool(unknown_numbers(statement, values_in(text))) or not mentions(
+        text, subject_of(CITATION.sub("", statement))
+    )
+
+
+def _sources_of(claims: list[Claim]) -> list[str]:
+    return list(dict.fromkeys(e.source_id for c in claims for e in c.evidence if e.stance == "supports"))[:4]
+
+
 def audit_draft(draft: ReportDraft, result: ResearchResult) -> tuple[ReportDraft, AuditResult]:
     """Remove invented citations, correct labels and flag numbers that are in no source."""
     known_ids = {s.id for s in result.sources if s.content}
@@ -168,14 +184,6 @@ def audit_draft(draft: ReportDraft, result: ResearchResult) -> tuple[ReportDraft
     for field in ("title", *_PROSE):
         setattr(draft, field, clean(getattr(draft, field)))
 
-    # The best supported claim must not depend on the writer noticing it.
-    ranked = by_support(result)
-    if ranked and ranked[0][0].status == VerificationStatus.VERIFIED:
-        best = ranked[0][0]
-        if not any(best.id in re.findall(r"C\d+", " ".join(f.claim_ids).upper()) for f in draft.key_findings):
-            finding = KeyFinding(statement=best.text, label=EpistemicLabel.VERIFIED_FACT, claim_ids=[best.id])
-            draft.key_findings.insert(0, finding)
-
     for finding in draft.key_findings:
         finding.statement = clean(finding.statement)
         named = [i.upper() for text in finding.claim_ids for i in re.findall(r"C\d+", text, re.IGNORECASE)]
@@ -184,19 +192,30 @@ def audit_draft(draft: ReportDraft, result: ResearchResult) -> tuple[ReportDraft
         # A finding that also rests on a claim nobody made is not a verified fact.
         invented = len(backing) < len(set(named))
         label = _finding_label(finding.label, [] if invented else backing)
+        if label == EpistemicLabel.VERIFIED_FACT and _says_more(finding.statement, backing):
+            label = EpistemicLabel.UNCERTAIN
         if label != finding.label:
             audit.relabelled_findings.append(f'"{finding.statement[:120]}" changed from {finding.label} to {label}')
             finding.label = label
         needs_citation = finding.label in (EpistemicLabel.VERIFIED_FACT, EpistemicLabel.UNCERTAIN)
         if needs_citation and not cited_ids(finding.statement):
-            sources = list(dict.fromkeys(e.source_id for c in backing for e in c.evidence))
-            if sources:
-                finding.statement += f" [{', '.join(sources[:4])}]"
+            if sources := _sources_of(backing):
+                finding.statement += f" [{', '.join(sources)}]"
             else:
                 audit.uncited_findings.append(finding.statement[:160])
 
     text = "\n".join([draft.title, *(getattr(draft, f) for f in _PROSE), *(f.statement for f in draft.key_findings)])
     audit.unsupported_numbers = unknown_numbers(text, known_numbers(result))
+
+    # The best supported claim must not depend on the writer noticing it, or on what the writer added to it. Its
+    # numbers were already checked against its quotes.
+    ranked = by_support(result)
+    if ranked and ranked[0][0].status == VerificationStatus.VERIFIED:
+        best = ranked[0][0]
+        if not any(f.label == EpistemicLabel.VERIFIED_FACT and best.id in f.claim_ids for f in draft.key_findings):
+            statement = f"{best.text} [{', '.join(_sources_of([best]))}]"
+            finding = KeyFinding(statement=statement, label=EpistemicLabel.VERIFIED_FACT, claim_ids=[best.id])
+            draft.key_findings.insert(0, finding)
 
     audit.nothing_verified = not any(c.status == VerificationStatus.VERIFIED for c in result.claims)
 

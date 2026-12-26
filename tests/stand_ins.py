@@ -10,7 +10,6 @@ that a test can act while a run is in progress. Listens on every address, for Do
 from __future__ import annotations
 
 import json
-import re
 import sys
 import threading
 import time
@@ -58,7 +57,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.control = body
             self._send({"status": "ok"})
             return
-        agent = re.match(r"You are the ([\w ]+?)\.", body["messages"][0]["content"]).group(1)
+        agent = body["messages"][0]["content"].removeprefix("You are the ").partition(".")[0]
         control = self.server.control
         if control.get("slow_agent") in (agent, "any"):
             time.sleep(control["delay"])

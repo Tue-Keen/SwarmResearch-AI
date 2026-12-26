@@ -12,6 +12,7 @@ from agents.fact_checker import (
     numbered_passages,
     pairs_to_judge,
     shared_claims,
+    split_unjudged,
 )
 from models.claim import Claim, ClaimCategory, Evidence
 from models.claim import VerificationStatus as S
@@ -278,3 +279,37 @@ def test_one_finding_in_several_wordings_is_one_claim(registry):
     # Other numbers or other passages make another finding.
     other = [("Accuracy holds at 8 bits", "12"), ("Accuracy drops at 3 bits", "12"), ("Accuracy drops at 3 bits", "56")]
     assert len(kept(other)) == 3
+
+
+STUDIED = "We study four models with 3-4 bit methods: GPTQ, AWQ, NF and EQAT."
+SHOWN = "Methods such as GPTQ push performance to 3-4 bits with little accuracy drop."
+
+
+def test_studying_a_subject_does_not_confirm_a_result(registry):
+    """Seen in a real run, twice, in a report that scored 93."""
+    registry.add(make_source("https://one.example/x", SHOWN))
+    registry.add(make_source("https://two.example/x", STUDIED))
+    registry.add(make_source("https://three.example/x", "At 3-4 bits GPTQ remains nearly lossless."))
+    claim = {"id": "C1", "text": "GPTQ can reach 3-4 bits with little accuracy drop", "category": "scientific"}
+
+    def judge(second, quote):
+        evidence = [Evidence(source_id="S1", quote=SHOWN), Evidence(source_id=second, quote=quote)]
+        verdict = Verdict(claim_id="C1", status="VERIFIED", explanation="Yes.", evidence=evidence)
+        return adjudicate(Claim(**claim), verdict, registry)
+
+    lowered = judge("S2", STUDIED)
+    assert lowered.status == S.PARTIALLY_VERIFIED and "gives no result" in lowered.explanation
+    assert judge("S3", "At 3-4 bits GPTQ remains nearly lossless.").status == S.VERIFIED
+
+
+def test_the_comparers_other_passages_are_still_to_be_judged():
+    def shared(text):
+        evidence = [Evidence(source_id="S2", quote=STUDIED), Evidence(source_id="S1", quote=SHOWN)]
+        return Claim(id="N1", text=text, evidence=evidence)
+
+    text = "GPTQ can push performance to 3-4 bits with little accuracy drop"
+    [new], pairs = split_unjudged([shared(text)], [])
+    assert [e.source_id for e in new.evidence] == ["S1"] and pairs == [(new, "S2", STUDIED)]
+    # A statement that repeats a claim is not added; its passages are judged for that claim.
+    claim = Claim(id="C1", text=f"{text}.", evidence=[Evidence(source_id="S1", quote=SHOWN)])
+    assert split_unjudged([shared(text)], [claim]) == ([], [(claim, "S2", STUDIED)])

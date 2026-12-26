@@ -9,7 +9,8 @@ RUN apt-get update \
 
 WORKDIR /srv
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# pip carries its own copies of other packages, which age. Nothing needs it once the image is built.
+RUN pip install --no-cache-dir -r requirements.txt && pip uninstall --yes --root-user-action=ignore pip
 COPY . .
 
 RUN useradd --create-home researcher && mkdir /data && chown researcher /data

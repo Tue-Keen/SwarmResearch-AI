@@ -8,10 +8,11 @@ from collections.abc import Callable
 import pandas as pd
 import streamlit as st
 
-from app.components.common import status_badge
+from app.components.common import STAGE_TEXT, status_badge
 from database.repository import RunSummary
 from models.claim import Claim, VerificationStatus
 from models.report import ReportVersion, ResearchResult
+from models.research import RunProgress
 from reports.renderer import LABELS
 from services.research_service import ResearchService
 from tools.citation_manager import link_citations
@@ -37,6 +38,9 @@ def render(service: ResearchService, run: RunSummary, go: Callable[..., None]) -
         with st.expander(f"Warnings from this run ({len(run.progress.warnings)})"):
             for warning in run.progress.warnings:
                 st.write(f"- {warning}")
+    if run.progress.stage_seconds or run.progress.agent_use:
+        with st.expander("Where the time went"):
+            _times(run.progress)
 
     names = ["Summary", "Full report"] if version else []
     names += [f"Claims ({len(result.claims)})", "Conflicts", "Data", f"Sources ({len(result.sources)})", "Agent work"]
@@ -56,6 +60,43 @@ def render(service: ResearchService, run: RunSummary, go: Callable[..., None]) -
         _sources(result)
     with tabs["Agent work"]:
         _agent_work(service, run.id)
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 1:
+        return "Under 1 s"
+    minutes, rest = divmod(round(seconds), 60)
+    return f"{minutes} min {rest} s" if minutes else f"{rest} s"
+
+
+def _times(progress: RunProgress) -> None:
+    steps = sorted(progress.stage_seconds.items(), key=lambda item: item[1], reverse=True)
+    if steps:
+        rows = [{"Step": STAGE_TEXT[stage], "Time": _duration(seconds)} for stage, seconds in steps]
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.caption("Steps follow one another, so their times add up. After a resume, only the time since then counts.")
+    agents = sorted(progress.agent_use.items(), key=lambda item: item[1].seconds, reverse=True)
+    if agents:
+        rows = [
+            {
+                "Agent": name.replace("-", " "),
+                "Waited for the model": _duration(use.seconds),
+                "Model calls": use.calls,
+                "Tokens read": _tokens(use.input_tokens),
+                "Tokens written": _tokens(use.output_tokens),
+            }
+            for name, use in agents
+        ]
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        st.caption(
+            "Some agents work at the same time, so their times overlap and do not add up. If the model answers one "
+            "request at a time, an agent's time includes waiting for its turn. Only tokens that the model reported "
+            "are counted; a failed call often reports none."
+        )
+
+
+def _tokens(count: int | None) -> str:
+    return "Not reported" if count is None else f"{count:,}"
 
 
 def _choose_version(result: ResearchResult) -> ReportVersion | None:

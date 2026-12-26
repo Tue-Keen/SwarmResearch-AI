@@ -57,7 +57,7 @@ class GuardedLLM(LiteLLM):
             ok = True
             return reply
         finally:
-            self._guard.after_call(self._name, ok)
+            self._guard.after_call(self._name, ok, time.monotonic() - started)
             METRICS.add("model_calls_total", agent=self._name, result="ok" if ok else "failed")
             METRICS.time("model_call_seconds", time.monotonic() - started)
 
@@ -69,14 +69,14 @@ class GuardedLLM(LiteLLM):
             ok = True
             return reply
         finally:
-            self._guard.after_call(self._name, ok)
+            self._guard.after_call(self._name, ok, time.monotonic() - started)
             METRICS.add("model_calls_total", agent=self._name, result="ok" if ok else "failed")
             METRICS.time("model_call_seconds", time.monotonic() - started)
 
     def _accumulate_usage(self, call_usage: dict | None) -> None:
         super()._accumulate_usage(call_usage)
         if call_usage:
-            self._guard.add_usage(call_usage)
+            self._guard.add_usage(self._name, call_usage)
 
 
 class ResearchAgent(Agent):

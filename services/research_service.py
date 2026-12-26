@@ -254,7 +254,7 @@ class ResearchService:
             outcome = {"status": RunStatus.FAILED, "error": f"{type(error).__name__}: {message}"}
         finally:
             self._forget(run_id)
-        state.progress = state.progress.model_copy(update=outcome)
+        state.progress = state.progress.model_copy(update=outcome | {"stage_seconds": state.stage_seconds()})
         final = workflow.result.final if workflow and workflow.result else None
         repo.finish(run_id, state.progress, final)
         self._record(run_id, state.progress, time.monotonic() - started)

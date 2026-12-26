@@ -182,14 +182,20 @@ class SourceRegistry:
         """Distinct origins: a paper with a DOI counts as itself, anything else by its site.
 
         Papers by the same authors count once. They are often the preprint and the published
-        version of one study, which have different DOIs.
+        version of one study, which have different DOIs. So do pages with the same long title, such as
+        a paper and a summary of it on another site.
         """
         origins: set[str] = set()
+        titles: list[str] = []
         teams: list[set[str]] = []
         for item in evidence:
             if not (source := self.get(item.source_id)):
                 continue
             origin = source.doi or site_of(source.url)
+            words = re.findall(r"[^\W_]+", source.title.lower())
+            title = f" {' '.join(words)} "
+            if any(_same_title(title, other) for other in titles):
+                continue
             if source.doi and origin not in origins:
                 team = set(re.findall(r"[^\W\d_]{3,}", (source.author or "").lower()))
                 if team and any(team <= other or other <= team for other in teams):
@@ -197,7 +203,14 @@ class SourceRegistry:
                 if team:
                     teams.append(team)
             origins.add(origin)
+            titles.append(title)
         return origins
+
+
+def _same_title(a: str, b: str) -> bool:
+    """One title within the other. Short ones are too common to mean the same work."""
+    shorter, longer = sorted((a, b), key=len)
+    return len(shorter.split()) >= 5 and shorter in longer
 
 
 def cited_ids(text: str) -> list[str]:

@@ -51,7 +51,7 @@ def test_whole_lifecycle(make_client):
     assert len(client.get(f"{BASE}/{run_id}/sources").json()) == 5
     assert len(client.get(f"{BASE}/{run_id}/claims").json()) == 4
     assert len(client.get(f"{BASE}/{run_id}/claims", params={"status": "VERIFIED"}).json()) == 1
-    assert len(client.get(f"{BASE}/{run_id}/agents").json()) == 9
+    assert len(client.get(f"{BASE}/{run_id}/agents").json()) == 11
     assert len(client.get(f"{BASE}/{run_id}/versions").json()) == 1
 
     report = client.get(f"{BASE}/{run_id}/report")

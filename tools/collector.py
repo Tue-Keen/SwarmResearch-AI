@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
@@ -17,6 +17,7 @@ from models.source import ContentStatus, Source, SourceType
 from tools.academic_search import AcademicSearch
 from tools.citation_manager import SourceRegistry
 from tools.http_client import FetchError
+from tools.passages import relevant_excerpt, stem
 from tools.safety import wrap_untrusted
 from tools.source_evaluator import REVIEW, classify, evaluate, keywords
 from tools.web_search import SearchHit, SearchProvider
@@ -119,13 +120,13 @@ class Collector:
 
         Mostly how many of the question's words it mentions. A review of many studies gets 1 more,
         and a title up to 4 more for naming the topic, because a paper can mention it in passing.
-        A result without most of the topic's words is 0, however many general words it shares.
+        A result without most of the topic's words is 0, however many general words it shares, and one
+        that lacks any of them is at most 2.
         Coarse, so that among similar results the search engines' own order still counts.
         """
 
-        # Compared by their first letters, so that "improves" matches "improve".
         def stems(text: str) -> set[str]:
-            return {w[:6] for w in keywords(spell_out(text, self.topic))}
+            return {stem(w) for w in keywords(spell_out(text, self.topic))}
 
         wanted, topic, title = stems(self.question), stems(self.topic), stems(item.title)
         present = title | stems(item.content if isinstance(item, Source) else item.snippet)
@@ -135,7 +136,9 @@ class Collector:
             return 0
         score = 1 + round(4 * len(wanted & present) / len(wanted))
         named = 4 * len(topic & title) // len(topic) if topic else 0
-        return score + bool(REVIEW.search(item.title)) + named
+        score += bool(REVIEW.search(item.title)) + named
+        # "Large language models for proteins" is not about "large language model quantization".
+        return score if topic <= present else min(score, 2)
 
     def _search(self, kind: str, query: str, limit: int) -> list[SearchHit | Source]:
         if kind == "academic":
@@ -246,28 +249,10 @@ def _is_web_address(url: str) -> bool:
         return False
 
 
-def relevant_excerpt(text: str, question: str, limit: int) -> str:
-    """The passages that best match the question, in their original order."""
-    if len(text) <= limit:
-        return text
-    wanted = keywords(question)
-    paragraphs = [p[:1500] for p in text.split("\n") if p.strip()]
-    scored = []
-    for index, paragraph in enumerate(paragraphs):
-        score = len(wanted & keywords(paragraph)) + 0.5 * bool(re.search(r"\d", paragraph))
-        scored.append((score + (1 if index < 3 else 0), -index))
-    chosen: set[int] = set()
-    used = 0
-    for _, negative in sorted(scored, reverse=True):
-        size = len(paragraphs[-negative]) + 1
-        if used + size <= limit:
-            chosen.add(-negative)
-            used += size
-    return "\n".join(paragraphs[i] for i in sorted(chosen)) or text[:limit]
-
-
-def evidence_pack(sources: list[Source], question: str, excerpt_chars: int) -> str:
-    """The sources as fenced, untrusted text for an agent's prompt."""
+def evidence_pack(
+    sources: list[Source], question: str, excerpt_chars: int, passages: Sequence[tuple[str, str]] = ()
+) -> str:
+    """The sources as fenced, untrusted text for an agent's prompt, then any passages picked for it."""
     blocks = []
     for source in sources:
         if not source.content:
@@ -279,4 +264,5 @@ def evidence_pack(sources: list[Source], question: str, excerpt_chars: int) -> s
             f"credibility={source.score.overall if source.score else 'n/a'}/100"
         )
         blocks.append((header, relevant_excerpt(source.content, question, excerpt_chars)))
+    blocks += passages
     return wrap_untrusted(blocks) if blocks else "No source text is available."

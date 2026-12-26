@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import io
 import json
 import logging
@@ -207,7 +208,8 @@ def _metadata(soup: BeautifulSoup) -> dict:
         author = ""
     return {
         "doi": meta("citation_doi", "dc.identifier", "DC.Identifier"),
-        "title": title[:300],
+        # Some sites escape their titles twice.
+        "title": html.unescape(title)[:300],
         "publisher": meta("og:site_name")[:200],
         "author": author[:200] or None,
         "published_at": published[:40] or None,

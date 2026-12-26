@@ -223,6 +223,24 @@ class Verdict(AgentOutput):
     flags: list[str] = Field(default_factory=list)
 
 
+class SharedFinding(AgentOutput):
+    statement: str = Field(description="One finding, worded so that every listed passage supports all of it")
+    passages: list[str] = Field(default_factory=list, description='Numbers of the passages, such as "P2"')
+
+
+class ComparisonOutput(AgentOutput):
+    shared: list[SharedFinding] = Field(default_factory=list)
+
+
+class PairAnswer(AgentOutput):
+    pair: int
+    shows: Literal["all", "part", "contradicts", "nothing"]
+
+
+class PairOutput(AgentOutput):
+    answers: list[PairAnswer] = Field(default_factory=list)
+
+
 class FactCheckOutput(AgentOutput):
     verdicts: list[Verdict] = Field(default_factory=list)
 

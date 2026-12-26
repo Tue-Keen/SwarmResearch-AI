@@ -202,6 +202,11 @@ def data(prompt: str, call: int) -> dict:
 
 
 def fact_check(prompt: str, call: int) -> dict:
+    if "Numbered passages" in prompt:
+        return {"shared": []}
+    if "Pair 1. Claim:" in prompt:
+        return {"answers": []}
+
     def verdict(fragment: str, status: str, explanation: str, evidence: list[dict]) -> dict:
         cid = claim_id(prompt, fragment)
         return {"claim_id": cid, "status": status, "explanation": explanation, "evidence": evidence}

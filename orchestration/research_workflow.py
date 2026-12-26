@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,6 +27,7 @@ from models.report import AuditResult, QualityReview, ReportDraft, ReportVersion
 from models.research import (
     DEPTH_PROFILES,
     AcademicFindings,
+    ClaimDraft,
     CriticalAnalysis,
     DataFindings,
     Depth,
@@ -41,6 +43,8 @@ from reports.renderer import render_markdown
 from tools.citation_manager import SourceRegistry, remove_unknown_citations
 from tools.collector import Collector, evidence_pack
 from tools.numbers import values_in
+from tools.passages import passages_for_claims
+from tools.safety import wrap_untrusted
 from tools.source_evaluator import search_terms
 
 log = logging.getLogger("tueswarm.workflow")
@@ -238,10 +242,9 @@ class ResearchWorkflow:
         self.state.claims(self.result.claims, len(self.checked))
         self._save()
 
-    def _pack(self, sources: list[Source]) -> str:
-        return "Sources:\n" + evidence_pack(
-            sources, f"{self.request.topic} {self.request.question}", self.settings.source_excerpt_chars
-        )
+    def _pack(self, sources: list[Source], passages: Sequence[tuple[str, str]] = ()) -> str:
+        question = f"{self.request.topic} {self.request.question}"
+        return "Sources:\n" + evidence_pack(sources, question, self.settings.source_excerpt_chars, passages)
 
     def _merge(self, drafts, agent: str) -> None:
         _, rejected, left_out = researcher.merge_claims(
@@ -300,8 +303,54 @@ class ResearchWorkflow:
                 for c in self._one_per_source(claims)[: self.profile.verification_queries]
             ]
             self._collect(queries, self._limit(0.85), verification=True)
+            self._read_late_sources()
+            self._compare_sources()
         self._check_claims(self.result.claims, with_critic=True)
         self._finish("verify")
+
+    def _read_late_sources(self) -> None:
+        """What was found while looking for confirmation may answer the question better than the rest."""
+        late = [s for s in self.registry.all() if s.for_verification and s.content]
+        if not late or self._done("late"):
+            return
+        self._run_research_agents(["primary"], [Subtask(agent="primary", question=self.request.question)], late)
+        self._finish("late")
+        self.state.stage(Stage.VERIFYING)
+
+    def _compare_sources(self) -> None:
+        """Look for what several sources agree on, in two short steps that small models can manage.
+
+        Agents that read one source at a time state what it says in its own terms, so two sources
+        that agree end up as two claims with one source each. First ask for statements that fit
+        several passages. Then pair every claim with the likeliest passages of other sources and
+        ask of each pair whether the passage shows the claim.
+        """
+        if self._done("compared"):
+            return
+        claims = self.result.claims
+        found = passages_for_claims(claims, self.registry.all(), 2 * self.settings.source_excerpt_chars)
+        passages = fact_checker.numbered_passages(claims, found)
+        shared: list[Claim] = []
+        try:
+            if len({source for source, _ in passages}) > 1:
+                blocks = [(f"P{n} from [{source}]", text) for n, (source, text) in enumerate(passages, 1)]
+                task = f"Question: {self.request.question}\n\nNumbered passages:\n{wrap_untrusted(blocks)}"
+                output = self.manager.run_one(fact_checker.COMPARER, task)
+                category = Counter(c.category for c in claims).most_common(1)[0][0]
+                shared = fact_checker.shared_claims(output, passages, category, self.registry)
+            if pairs := fact_checker.pairs_to_judge([*shared, *claims], self.registry):
+                answers = self.manager.run_one(fact_checker.PAIR_JUDGE, fact_checker.pairs_task(pairs))
+                fact_checker.apply_pairs(answers, pairs, self.registry)
+        except AgentReplyError as error:
+            self.state.warn(f"The sources were not fully compared with each other: {error}")
+        # A new statement is only worth adding if sources do share it.
+        shared = [c for c in shared if len(self.registry.independent_origins(c.located_evidence("supports"))) > 1]
+        # Beyond the usual limit, because these are the claims most worth checking.
+        limit = max(len(claims), self.settings.max_claims) + len(shared)
+        drafts = [ClaimDraft(**c.model_dump(include={"text", "category", "importance", "evidence"})) for c in shared]
+        researcher.merge_claims(claims, drafts, fact_checker.COMPARER.name, self.registry, limit)
+        self.state.claims(claims, len(self.checked))
+        self._finish("compared")
 
     def _check_query(self, claim: Claim) -> str:
         """The topic, then the claim's own words: a whole sentence finds nothing in most databases."""
@@ -328,8 +377,10 @@ class ResearchWorkflow:
             specs.append(critical_analyst.SPEC)
         if not specs:
             return
+        sources = self.registry.all()
+        passages = passages_for_claims(claims, sources, 2 * self.settings.source_excerpt_chars)
         task = f"Question: {self.request.question}\n\n{fact_checker.claims_task(claims)}\n\n" + self._pack(
-            self.registry.all()
+            sources, passages
         )
         outputs = self.manager.run_concurrent(specs, task)
         fact_checker.adjudicate_all(claims, outputs.get(fact_checker.SPEC.key), self.registry)

@@ -5,10 +5,17 @@ from __future__ import annotations
 import pytest
 
 from agents.critical_analyst import claim_conflicts
-from agents.fact_checker import adjudicate, adjudicate_all
+from agents.fact_checker import (
+    adjudicate,
+    adjudicate_all,
+    apply_pairs,
+    numbered_passages,
+    pairs_to_judge,
+    shared_claims,
+)
 from models.claim import Claim, ClaimCategory, Evidence
 from models.claim import VerificationStatus as S
-from models.research import FactCheckOutput, Verdict
+from models.research import ComparisonOutput, FactCheckOutput, PairOutput, Verdict
 from models.source import ContentStatus, SourceType
 from tests.conftest import make_source
 
@@ -164,3 +171,87 @@ def test_one_published_systematic_review_can_carry_a_scientific_claim(registry, 
     claim = check(registry, S.VERIFIED, ["S1"], category)
     assert claim.status == expected
     assert ("Rests on one systematic review" in claim.flags) == (expected == S.VERIFIED)
+
+
+# --- Findings that several sources share ----------------------------------------------------
+
+ONE = "Accuracy drops by 3-6% at 3 bits, which is noticeable on hard tasks."
+TWO = "Scalar methods lose accuracy sharply at 3 bits or fewer."
+THREE = "VPTQ loses accuracy at 3 bits."
+
+
+@pytest.fixture
+def compared(registry):
+    registry.add(make_source("https://one.example.com/x", ONE))
+    registry.add(make_source("https://two.example.org/x", TWO))
+    registry.add(make_source("https://www.example.com/y", THREE))  # The same site as the first.
+    return registry
+
+
+def shared(registry, statement, *numbers):
+    output = ComparisonOutput(shared=[{"statement": statement, "passages": list(numbers)}])
+    return shared_claims(output, [("S1", ONE), ("S2", TWO), ("S3", THREE)], ClaimCategory.SCIENTIFIC, registry)
+
+
+def test_statements_keep_the_listed_passages(compared):
+    [found] = shared(compared, "Accuracy drops noticeably at 3 bits", "P1", "P2", "P9", "P0")
+    assert [e.source_id for e in found.evidence] == ["S1", "S2"] and all(e.located for e in found.evidence)
+
+
+@pytest.mark.parametrize(
+    ("statement", "numbers"),
+    [
+        ("Accuracy drops noticeably at 3 bits", ["P9"]),
+        ("Accuracy drops by 12% at 3 bits", ["P1", "P2"]),
+        ("VPTQ loses accuracy at 3 bits", ["P2"]),
+    ],
+    ids=["invented passage", "invented number", "another method"],
+)
+def test_unfounded_statements_are_dropped(compared, statement, numbers):
+    assert shared(compared, statement, *numbers) == []
+
+
+def test_pairs_leave_out_passages_without_the_claims_numbers(compared):
+    evidence = [Evidence(source_id="S1", quote=ONE, located=True)]
+    plain = Claim(id="C1", text="Accuracy is lost sharply at 3 bits (2023)", evidence=evidence)
+    numeric = Claim(id="C2", text="Accuracy is lost sharply at 3 bits, by 6%", evidence=evidence)
+    pairs = pairs_to_judge([plain, numeric], compared)
+    assert ("C1", "S2") in {(c.id, s) for c, s, _ in pairs} and "C2" not in {c.id for c, _, _ in pairs}
+
+
+def test_only_clear_answers_become_evidence(compared):
+    claims = [Claim(id=f"C{n}", text="Accuracy falls at 3 bits") for n in range(1, 5)]
+    pairs = [(c, "S2", TWO) for c in claims]
+    shows = ["all", "part", "contradicts", "nothing", "all"]
+    output = PairOutput(answers=[{"pair": n, "shows": s} for n, s in enumerate(shows, 1)])
+    apply_pairs(output, pairs, compared)
+    assert [[e.stance for e in c.evidence] for c in claims] == [["supports"], [], ["contradicts"], []]
+
+
+def test_a_passage_inside_another_is_listed_once():
+    evidence = [Evidence(source_id="S1", quote="at 3 bits", located=True)]
+    claims = [Claim(id="C1", text="x", evidence=evidence)]
+    found = [
+        ("[S1] passage that may bear on C1", TWO),
+        ("[S2] passage that may bear on C1", "Accuracy falls at 3 bits."),
+    ]
+    assert numbered_passages(claims, found) == [("S1", "at 3 bits"), ("S2", "Accuracy falls at 3 bits.")]
+
+
+def test_a_vague_source_does_not_confirm_a_claims_numbers(registry):
+    """Seen in a real run: one source gave the range, two only said that accuracy suffers."""
+    exact = "With 4-bit weights the quality drop can range from 2-15%."
+    vague = "Low-bit quantization causes degradation of the models."
+    registry.add(make_source("https://one.example.com/x", exact))
+    registry.add(make_source("https://two.example.org/x", vague))
+    registry.add(make_source("https://three.example.net/x", f"We agree. {exact}"))
+    text = "With 4-bit quantization, accuracy drops by 2% to 15%, as shown in 2025"
+
+    def judge(second, quote):
+        evidence = [Evidence(source_id="S1", quote=exact), Evidence(source_id=second, quote=quote)]
+        verdict = Verdict(claim_id="C1", status="VERIFIED", explanation="Yes.", evidence=evidence)
+        return adjudicate(Claim(id="C1", text=text, category=ClaimCategory.SCIENTIFIC), verdict, registry)
+
+    lowered = judge("S2", vague)
+    assert lowered.status == S.PARTIALLY_VERIFIED and "does not give the claim's numbers" in lowered.explanation
+    assert judge("S3", exact).status == S.VERIFIED

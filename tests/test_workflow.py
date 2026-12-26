@@ -468,20 +468,67 @@ def test_a_report_that_cannot_pass_is_not_rewritten(make_service, request_, mode
     model.replies["Fact Checking Agent"] = nothing_verified
     run, result = finish(make_service(), request_)
     assert len(result.versions) == 1 and run.quality_score == 60 and not run.approved
+    assert run.progress.revision == 0
     assert any("was not rewritten" in w for w in run.progress.warnings)
 
 
-def test_a_critical_fault_is_mended_even_if_nothing_is_verified(make_service, request_, model):
+@pytest.mark.parametrize("severity", ["major", "critical"])
+def test_a_fault_in_the_text_is_mended_even_if_nothing_is_verified(make_service, request_, model, severity):
     model.replies["Fact Checking Agent"] = nothing_verified
-    issue = {"severity": "critical", "description": "The summary says the opposite"}
+    issue = {"severity": severity, "description": "The summary states 42% as settled"}
     model.replies["Final Quality Reviewer"] = lambda p, n: fakes.scores(50, [issue] if n == 1 else [])
+    run, result = finish(make_service(), request_)
+    assert len(result.versions) == 2 and run.progress.revision == 1
+
+
+def test_new_evidence_always_reaches_the_writer(make_service, request_, model, web):
+    """Nothing is verified before or after, but the follow-up search finds that the figure was withdrawn."""
+    title, url = "Norland figure withdrawn", "https://www.apnews.com/norland-correction"
+    page = "The statistics office withdrew the figure of 42% and now puts cycling at 25% of commutes in Norland."
+    web.pages[url] = fakes._page(title, f"<p>{page}</p>", "2024-06-01")
+    search = {
+        "responsible": "primary",
+        "description": "Look for a correction",
+        "search_queries": ["norland correction"],
+    }
+
+    def review(prompt, number):
+        web.hits = [(title, url, "")]
+        return fakes.scores(60, [search] if number == 1 else [])
+
+    model.replies["Final Quality Reviewer"] = review
+    model.replies["Fact Checking Agent"] = nothing_verified
     _, result = finish(make_service(), request_)
-    assert len(result.versions) == 2
+    assert len(result.versions) > 1 and title in model.prompt_of("Research Report Writer")
+
+
+def test_a_version_without_a_review_gets_one_when_the_run_is_resumed(make_service, request_, model):
+    model.replies["Fact Checking Agent"] = nothing_verified
+    service = make_service()
+
+    def cancel(prompt, number):
+        service.cancel(service.repository.list_runs()[0].id)
+        return "not JSON"
+
+    model.replies["Final Quality Reviewer"] = cancel
+    run_id = service.run_now(request_)
+    model.replies["Final Quality Reviewer"] = fakes.review
+    service.resume(run_id)
+    wait_until_finished(service, run_id)
+    assert service.repository.summary(run_id).quality_score == 60
+
+
+def test_the_writer_is_told_when_nothing_is_verified(make_service, request_, model):
+    finish(make_service(), request_)
+    assert "No claim is VERIFIED" not in model.prompt_of("Research Report Writer")
+    model.replies["Fact Checking Agent"] = nothing_verified
+    finish(make_service(), request_)
+    assert "No claim is VERIFIED" in model.prompt_of("Research Report Writer")
 
 
 def test_a_source_reported_as_outdated_is_marked(make_service, request_, model):
     model.replies["Primary Research Agent"] = lambda p, n: (
-        fakes.primary(p, n) | {"outdated_sources": [fakes.source_id(p, fakes.BLOG), "S99"]}
+        fakes.primary(p, n) | {"outdated_sources": [{"source_id": fakes.source_id(p, fakes.BLOG)}, "S99"]}
     )
     _, result = finish(make_service(), request_)
     marked = [s.title for s in result.sources if any("outdated" in n for n in s.credibility_notes)]

@@ -434,11 +434,16 @@ class ResearchWorkflow:
             if attempt:
                 self.state.update(revision=attempt)
                 self.state.stage(Stage.REVISING)
-                METRICS.add("revisions_total")
+                before = self._evidence()
                 self._fix_evidence(issues, self.settings.max_revision_loops - attempt + 1)
-                if self._rewriting_is_pointless(self.result.versions[-1]):
-                    self.state.warn("The report was not rewritten, because still none of its claims could be verified.")
+                if self._evidence() == before and self._rewriting_is_pointless(self.result.versions[-1]):
+                    self.state.update(revision=attempt - 1)
+                    self.state.warn(
+                        f"The report did not reach the quality threshold of {self.settings.quality_threshold}. It was "
+                        "not rewritten, because none of its claims could be verified and nothing new was found."
+                    )
                     return
+                METRICS.add("revisions_total")
             self.state.stage(Stage.WRITING_AND_REVIEW)
             try:
                 version, review = self._write_version(attempt + 1, previous, issues)
@@ -456,13 +461,15 @@ class ResearchWorkflow:
         )
 
     def _rewriting_is_pointless(self, last: ReportVersion) -> bool:
-        """Without a verified claim no wording can reach the threshold. Real faults are still mended."""
-        if any(c.status == VerificationStatus.VERIFIED for c in self.result.claims):
+        """Without a verified claim no wording can reach the threshold. Faults in the text are still mended."""
+        if last.review is None or any(c.status == VerificationStatus.VERIFIED for c in self.result.claims):
             return False
-        faulty = not last.audit.clean or any(
-            i.severity == "critical" for i in (last.review.issues if last.review else [])
-        )
+        faulty = not last.audit.clean or any(i.severity != "minor" for i in last.review.issues)
         return last.audit.score_cap < self.settings.quality_threshold and not faulty
+
+    def _evidence(self) -> tuple:
+        """What a new version of the report could be based on."""
+        return [c.model_dump() for c in self.result.claims], len(self.registry), len(self.result.data_points)
 
     @staticmethod
     def _open_issues(version: ReportVersion) -> list[ReviewIssue]:

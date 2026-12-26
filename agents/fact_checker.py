@@ -33,8 +33,8 @@ contradict it or neither. Statuses:
 - OUTDATED: it was true, but newer evidence supersedes it
 Explain each verdict in one sentence of at most 25 words. The offered evidence is already on record, so do
 not copy it out again. Under "evidence", give only quotes that are not offered yet, with stance "supports"
-or "contradicts", and any offered quote that in fact contradicts the claim. CONTRADICTED and OUTDATED
-always need the quote that shows it. Use flags only for unsupported statistics and misleading framing.
+or "contradicts", and any offered quote whose recorded stance is wrong, with the right one. CONTRADICTED and
+OUTDATED need a quote that shows it, offered or new. Use flags only for unsupported statistics and misleading framing.
 """,
     output=FactCheckOutput,
     shares_material=True,
@@ -193,7 +193,7 @@ def claims_task(claims: list[Claim]) -> str:
     lines = ["Claims to check:"]
     for claim in claims:
         lines.append(f"- {claim.id} ({claim.category}, {claim.importance} importance): {claim.text}")
-        lines += [f'    offered evidence [{e.source_id}]: "{e.quote}"' for e in claim.evidence]
+        lines += [f'    offered evidence [{e.source_id}], recorded as {e.stance}: "{e.quote}"' for e in claim.evidence]
         if not claim.evidence:
             lines.append("    offered evidence: none that could be located")
     return "\n".join(lines)
@@ -231,6 +231,7 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
         claim.explanation = "The fact-checker returned no verdict on this claim."
         return claim
 
+    before = claim.status
     evidence, rejected = registry.check_evidence(verdict.evidence)
     # The fact-checker's reading of a passage replaces that of the agent that made the claim.
     read_again = {(e.source_id, e.quote) for e in evidence}
@@ -269,7 +270,8 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
     if status == S.CONTRADICTED and not against:
         status = S.UNVERIFIED
         reasons.append("the contradicting evidence could not be located")
-    if status == S.OUTDATED and not evidence:
+    # On a second check the quote that shows it is on record already, and is not asked for again.
+    if status == S.OUTDATED and not (evidence or against or before == S.OUTDATED):
         status = S.UNVERIFIED
         reasons.append("no located evidence shows that it has been superseded")
 

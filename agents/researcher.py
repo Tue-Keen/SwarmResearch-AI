@@ -23,7 +23,8 @@ question: give at least one claim from each, above all from sources that point t
 limit the answer. Start with the findings that answer the question itself and that more than one
 source shows, in words that fit all of them, and quote each of them. A result that only one paper
 reports about its own method matters less. Leave out facts that do not help answer the question, such as how a
-tool or method works. A study that found no effect is a finding. State each finding once, at most 8 in all.
+tool or method works. A study that found no effect is a finding. State each finding once.
+Give at most 8 claims, or one for each source if there are more sources.
 Under "unanswered", list at most 3 things the sources leave open. Under "outdated_sources", list only
 sources that newer information in the pack replaces.
 """,

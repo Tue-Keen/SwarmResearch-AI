@@ -524,3 +524,15 @@ def test_a_detail_added_to_a_verified_claim_is_not_a_verified_fact(request_, reg
     assert [f.label for f in clean.key_findings][-1] == label
     # The verified claim itself is still reported as one.
     assert clean.key_findings[0].label == "verified_fact" and "0.5" not in clean.key_findings[0].statement
+
+
+def test_the_record_leaves_out_nothing_but_empty_fields(supported):
+    ending = "but only in adults under 40."
+    supported.claims[1].evidence[0].quote = "It lowered the relapse rate. " * 15 + ending
+    supported.academic.papers = []
+    record = report_writer.research_record(supported)
+    data = json.loads(record.partition("\n")[2])
+    assert ending in record and "papers" not in data and "flags" not in data["claims"][0]
+    assert data["sources"][0]["primary"] is False
+    unsupported = next(c for c in data["claims"] if c["id"] == "C3")
+    assert unsupported["status"] == "UNVERIFIED" and "independent_sources" in unsupported

@@ -170,9 +170,16 @@ class ClaimDraft(AgentOutput):
     evidence: list[Evidence] = Field(default_factory=list)
 
 
+def _source_id(value: object) -> object:
+    """Small models sometimes give the whole source instead of its id."""
+    return value.get("source_id") or value.get("id") or "" if isinstance(value, dict) else value
+
+
 class PrimaryFindings(AgentOutput):
     claims: list[ClaimDraft] = Field(default_factory=list)
-    outdated_sources: list[str] = Field(default_factory=list, description="Ids of sources that newer ones replace")
+    outdated_sources: list[Annotated[str, BeforeValidator(_source_id)]] = Field(
+        default_factory=list, description="Ids of sources that newer ones replace"
+    )
     unanswered: list[str] = Field(default_factory=list)
 
 

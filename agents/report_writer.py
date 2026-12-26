@@ -82,9 +82,7 @@ def research_record(result: ResearchResult) -> str:
             )
             | {
                 "independent_sources": count,
-                "evidence": [
-                    {"source_id": e.source_id, "stance": e.stance, "quote": _short(e.quote)} for e in c.evidence
-                ],
+                "evidence": [{"source_id": e.source_id, "stance": e.stance, "quote": e.quote} for e in c.evidence],
             }
             for c, count in by_support(result)
         ],
@@ -101,10 +99,6 @@ def research_record(result: ResearchResult) -> str:
     )
 
 
-def _short(quote: str, limit: int = 300) -> str:
-    return quote if len(quote) <= limit else f"{quote[:limit].rsplit(' ', 1)[0]} ..."
-
-
 def _without_empty(value: Any) -> Any:
     """Leave out what is empty: a slow model reads the record twice for each version of the report."""
     if isinstance(value, dict):
@@ -117,6 +111,11 @@ def writing_task(
 ) -> str:
     # The record comes first, because the reviewer and a second version of the report begin with it too.
     parts = [research_record(result), f"Write the report. Target length: {LENGTHS[result.request.report_length]}."]
+    if not any(c.status == VerificationStatus.VERIFIED for c in result.claims):
+        parts.append(
+            "No claim is VERIFIED. Say plainly in the summary and the conclusions what the evidence cannot answer, and "
+            "state nothing as settled."
+        )
     if previous:
         parts.append("Previous draft (JSON):\n" + previous.model_dump_json())
     if issues:

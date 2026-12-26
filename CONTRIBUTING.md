@@ -19,6 +19,9 @@ ruff check .
 pytest
 ```
 
+`main` accepts changes only through a pull request whose `gate` check passes. It covers the tests on Linux
+and Windows, the end-to-end and Docker tests, and the scan for known weaknesses.
+
 Add a test for any behaviour you change. `tests/fakes.py` replaces only the network (web pages,
 search APIs and the model's replies), so end-to-end tests exercise the real Swarms workflows.
 

@@ -158,15 +158,9 @@ class ClaimDraft(AgentOutput):
     evidence: list[Evidence] = Field(default_factory=list)
 
 
-class SourceSummary(AgentOutput):
-    source_id: str
-    summary: str
-    outdated: bool = False
-
-
 class PrimaryFindings(AgentOutput):
     claims: list[ClaimDraft] = Field(default_factory=list)
-    summaries: list[SourceSummary] = Field(default_factory=list)
+    outdated_sources: list[str] = Field(default_factory=list, description="Ids of sources that newer ones replace")
     unanswered: list[str] = Field(default_factory=list)
 
 

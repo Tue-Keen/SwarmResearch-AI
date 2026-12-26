@@ -22,7 +22,7 @@ from agents import (
 from agents.base import AgentReplyError
 from config.metrics import METRICS
 from config.settings import Settings
-from models.claim import Claim
+from models.claim import Claim, VerificationStatus
 from models.report import AuditResult, QualityReview, ReportDraft, ReportVersion, ResearchResult, ReviewIssue
 from models.research import (
     DEPTH_PROFILES,
@@ -263,10 +263,10 @@ class ResearchWorkflow:
     def _take_primary(self, findings: PrimaryFindings) -> None:
         self._merge(findings.claims, researcher.SPEC.name)
         self.result.open_questions += findings.unanswered
-        for summary in findings.summaries:
-            source = self.registry.get(summary.source_id)
+        for source_id in findings.outdated_sources:
+            source = self.registry.get(source_id)
             note = "Flagged as outdated by the research agent"
-            if source and summary.outdated and note not in source.credibility_notes:
+            if source and note not in source.credibility_notes:
                 source.credibility_notes.append(note)
 
     def _take_academic(self, findings: AcademicFindings) -> None:
@@ -436,6 +436,9 @@ class ResearchWorkflow:
                 self.state.stage(Stage.REVISING)
                 METRICS.add("revisions_total")
                 self._fix_evidence(issues, self.settings.max_revision_loops - attempt + 1)
+                if self._rewriting_is_pointless(self.result.versions[-1]):
+                    self.state.warn("The report was not rewritten, because still none of its claims could be verified.")
+                    return
             self.state.stage(Stage.WRITING_AND_REVIEW)
             try:
                 version, review = self._write_version(attempt + 1, previous, issues)
@@ -451,6 +454,15 @@ class ResearchWorkflow:
             f"The report did not reach the quality threshold of {self.settings.quality_threshold} within "
             f"{self.settings.max_revision_loops} revision(s). Read it with care."
         )
+
+    def _rewriting_is_pointless(self, last: ReportVersion) -> bool:
+        """Without a verified claim no wording can reach the threshold. Real faults are still mended."""
+        if any(c.status == VerificationStatus.VERIFIED for c in self.result.claims):
+            return False
+        faulty = not last.audit.clean or any(
+            i.severity == "critical" for i in (last.review.issues if last.review else [])
+        )
+        return last.audit.score_cap < self.settings.quality_threshold and not faulty
 
     @staticmethod
     def _open_issues(version: ReportVersion) -> list[ReviewIssue]:

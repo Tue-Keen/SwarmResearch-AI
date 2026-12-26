@@ -56,6 +56,20 @@ def mentions(text: str, name: str) -> bool:
     return not name or re.search(rf"(?<![^\W_]){re.escape(name)}(?![^\W\d_]{{2}})", text, re.IGNORECASE) is not None
 
 
+# Words that say how something turned out: worse, better or the same.
+_OUTCOME = re.compile(
+    r"\b(?:drop|declin|los[est]|degrad|decreas|reduc|lower|fall|fell|worse|suffer|deteriorat|fewer|less|weak|fail"
+    r"|collaps|down\b|increas|improv|gain|ris[ei]|rose|higher|grow|grew|better|enhanc|boost|superior|outperform"
+    r"|benefi|effective|up\b|maintain|preserv|retain|retention|surviv|same\b|similar|near|comparabl|unchanged"
+    r"|stable|robust|minimal|negligibl|mixed|significant)",
+    re.IGNORECASE,
+)
+
+
+def states_outcome(text: str) -> bool:
+    return _OUTCOME.search(text) is not None
+
+
 def split_passages(text: str, size: int = PASSAGE_CHARS) -> list[str]:
     """Consecutive pieces of whole sentences, each within one paragraph."""
     passages = []

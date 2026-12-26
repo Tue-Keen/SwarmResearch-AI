@@ -455,3 +455,34 @@ def test_a_failed_comparison_does_not_stop_the_run(make_service, request_, model
     run, result = finish(make_service(), request_)
     assert run.status == RunStatus.COMPLETED and result.claims[0].status == S.VERIFIED
     assert any("not fully compared" in w for w in run.progress.warnings)
+
+
+def nothing_verified(prompt, call):
+    reply = fakes.fact_check(prompt, call)
+    for verdict in reply.get("verdicts", []):
+        verdict.update(status="UNVERIFIED")
+    return reply
+
+
+def test_a_report_that_cannot_pass_is_not_rewritten(make_service, request_, model):
+    model.replies["Fact Checking Agent"] = nothing_verified
+    run, result = finish(make_service(), request_)
+    assert len(result.versions) == 1 and run.quality_score == 60 and not run.approved
+    assert any("was not rewritten" in w for w in run.progress.warnings)
+
+
+def test_a_critical_fault_is_mended_even_if_nothing_is_verified(make_service, request_, model):
+    model.replies["Fact Checking Agent"] = nothing_verified
+    issue = {"severity": "critical", "description": "The summary says the opposite"}
+    model.replies["Final Quality Reviewer"] = lambda p, n: fakes.scores(50, [issue] if n == 1 else [])
+    _, result = finish(make_service(), request_)
+    assert len(result.versions) == 2
+
+
+def test_a_source_reported_as_outdated_is_marked(make_service, request_, model):
+    model.replies["Primary Research Agent"] = lambda p, n: (
+        fakes.primary(p, n) | {"outdated_sources": [fakes.source_id(p, fakes.BLOG), "S99"]}
+    )
+    _, result = finish(make_service(), request_)
+    marked = [s.title for s in result.sources if any("outdated" in n for n in s.credibility_notes)]
+    assert len(marked) == 1 and fakes.BLOG in marked[0]

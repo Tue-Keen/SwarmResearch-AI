@@ -16,6 +16,7 @@ give its methodology, sample size and limitations only when the supplied text st
 usually only an abstract is available, so "Not stated in the retrieved text" is often right.
 Call a finding established only when several independent studies or a systematic review support
 it. Report claims with exact quotes; when papers agree, state the claim once and quote each paper.
+Make at most 6 claims, and give methods and limitations in a few words.
 Leave out how a tool or model works unless the question asks. Describe where papers disagree, citing ids like [S2].
 """,
     output=AcademicFindings,

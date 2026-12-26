@@ -8,6 +8,8 @@ from agents.base import AgentSpec
 from models.claim import HIGH_STAKES, Claim, ClaimCategory, Evidence
 from models.research import ClaimDraft, PrimaryFindings
 from tools.citation_manager import SourceRegistry
+from tools.numbers import values_in
+from tools.passages import names_in, states_outcome, terms
 
 SPEC = AgentSpec(
     key="primary",
@@ -20,9 +22,9 @@ question: give at least one claim from each, above all from sources that point t
 limit the answer. Start with the findings that answer the question itself and that more than one
 source shows, in words that fit all of them, and quote each of them. A result that only one paper
 reports about its own method matters less. Leave out facts that do not help answer the question, such as how a
-tool or method works. A study that found no effect is a finding. Under "unanswered", list what the
-sources leave open. Summarise the useful sources briefly, and mark a source outdated if
-newer information in the pack replaces it.
+tool or method works. A study that found no effect is a finding. State each finding once, at most 8 in all.
+Under "unanswered", list at most 3 things the sources leave open. Under "outdated_sources", list only
+sources that newer information in the pack replaces.
 """,
     output=PrimaryFindings,
 )
@@ -63,6 +65,29 @@ def same_claim(a: str, b: str) -> bool:
     evidence for one count as support for the other.
     """
     return bool(_wording(a)) and _wording(a) == _wording(b)
+
+
+def reworded_claim(existing: Claim, text: str, evidence: list[Evidence]) -> bool:
+    """Whether a new claim says the same as an existing one, on the same quotes, in slightly other words.
+
+    Strict, like same_claim: the numbers, names, negations and words for the result must all be the same.
+    """
+    quotes = {(e.source_id, e.quote) for e in existing.evidence}
+    if not evidence or not all((e.source_id, e.quote) in quotes for e in evidence):
+        return False
+    if any(kind(text) != kind(existing.text) for kind in (names_in, _numbers, _negations)):
+        return False
+    old, new = set(terms(existing.text)), set(terms(text))
+    # "Rose" and "fell" differ by one word too.
+    return len(old & new) >= 0.75 * len(old | new) and not states_outcome(" ".join(old ^ new))
+
+
+def _numbers(text: str) -> list[float]:
+    return sorted(values_in(text))
+
+
+def _negations(text: str) -> int:
+    return len(re.findall(r"\b(?:no|not|never|none|neither|nor|without|cannot)\b|n't\b", text, re.IGNORECASE))
 
 
 def shortened_claim(a: Claim, text: str, evidence: list[Evidence]) -> bool | None:
@@ -109,6 +134,12 @@ def merge_claims(
             claim, longer = same
             if longer and not claim.checked:
                 claim.text = text
+            continue
+        same = next((c for c in existing if reworded_claim(c, text, evidence)), None)
+        if same:
+            # Words that only the new claim has may limit it, such as "in mice".
+            if set(terms(text)) > set(terms(same.text)) and not same.checked:
+                same.text = text
             continue
         if len(existing) >= limit:
             left_out += 1

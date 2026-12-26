@@ -11,7 +11,7 @@ from models.research import ComparisonOutput, FactCheckOutput, PairOutput, Verdi
 from models.source import ContentStatus
 from tools.citation_manager import SourceRegistry
 from tools.numbers import amounts_in, matches, values_in
-from tools.passages import best_passages, mentions, subject_of, terms
+from tools.passages import best_passages, mentions, states_outcome, subject_of, terms
 from tools.safety import wrap_untrusted
 from tools.source_evaluator import is_published_review
 
@@ -31,8 +31,10 @@ contradict it or neither. Statuses:
 - CONTRADICTED: credible evidence conflicts with it
 - UNVERIFIED: nothing supplied supports it
 - OUTDATED: it was true, but newer evidence supersedes it
-Always explain the verdict and quote the evidence for it, with stance "supports" or "contradicts".
-Use flags for unsupported statistics and misleading framing.
+Explain each verdict in one sentence of at most 25 words. The offered evidence is already on record, so do
+not copy it out again. Under "evidence", give only quotes that are not offered yet, with stance "supports"
+or "contradicts", and any offered quote that in fact contradicts the claim. CONTRADICTED and OUTDATED
+always need the quote that shows it. Use flags only for unsupported statistics and misleading framing.
 """,
     output=FactCheckOutput,
 )
@@ -102,22 +104,12 @@ def _reworded(statement: str, evidence: list[Evidence], earlier: Claim) -> bool:
     return len(a & b) >= 0.4 * len(a | b)
 
 
-# Words that say how something turned out: worse, better or the same.
-_OUTCOME = re.compile(
-    r"\b(?:drop|declin|los[est]|degrad|decreas|reduc|lower|fall|fell|worse|suffer|deteriorat|fewer|less|weak|fail"
-    r"|collaps|down\b|increas|improv|gain|ris[ei]|rose|higher|grow|grew|better|enhanc|boost|superior|outperform"
-    r"|benefi|effective|up\b|maintain|preserv|retain|retention|surviv|same\b|similar|near|comparabl|unchanged"
-    r"|stable|robust|minimal|negligibl|mixed|significant)",
-    re.IGNORECASE,
-)
-
-
 def outcome_shown(claim: str, passage: str) -> bool:
     """A passage that never says how something turned out cannot confirm a claim that does.
 
     "We study 3-bit methods" does not show that they lose little accuracy, though small models say so.
     """
-    return not _OUTCOME.search(claim) or bool(_OUTCOME.search(passage))
+    return not states_outcome(claim) or states_outcome(passage)
 
 
 def numbers_shown(claim: str, passage: str) -> bool:

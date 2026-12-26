@@ -7,6 +7,7 @@ from models.claim import HIGH_STAKES, Claim, ClaimCategory, VerificationStatus
 from models.research import FactCheckOutput, Verdict
 from models.source import ContentStatus
 from tools.citation_manager import SourceRegistry
+from tools.passages import mentions, subject_of
 from tools.source_evaluator import is_published_review
 
 SPEC = AgentSpec(
@@ -17,7 +18,9 @@ SPEC = AgentSpec(
 Give a verdict on every claim listed. Read the sources yourself; do not trust the claim's own
 wording. Check that the quoted passage supports the whole claim, including its numbers, dates and
 scope. Then look in every other source for a passage that supports or contradicts the same
-finding, even in different words, and quote each one you find. Statuses:
+finding, even in different words, and quote each one you find. Passages headed "may bear on C2" were
+picked for that claim by a word search: read them first, and judge for yourself whether they support it,
+contradict it or neither. Statuses:
 - VERIFIED: sources directly support the whole claim
 - PARTIALLY_VERIFIED: part is supported, or the support is thin or indirect
 - CONTRADICTED: credible evidence conflicts with it
@@ -68,6 +71,10 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
         for e in supports
         if registry.get(e.source_id).content_status in (ContentStatus.FULL_TEXT, ContentStatus.ABSTRACT)
     ]
+    subject = subject_of(claim.text)
+    about = [e for e in solid if mentions(registry.get(e.source_id).content, subject)]
+    unrelated = len(about) < len(solid)
+    solid = about
     origins = registry.independent_origins(solid)
     primary = any(registry.get(e.source_id).is_primary for e in solid)
     S = VerificationStatus
@@ -85,6 +92,8 @@ def adjudicate(claim: Claim, verdict: Verdict | None, registry: SourceRegistry) 
     if status == S.VERIFIED and claim.category in HIGH_STAKES and len(origins) < 2 and not reviewed:
         status = S.PARTIALLY_VERIFIED
         reasons.append(f"{claim.category.replace('_', ' ')} claims need two independent sources whose text was read")
+        if unrelated:
+            reasons.append(f"a source offered as support never mentions {subject}")
     elif status == S.VERIFIED and not primary and len(origins) < 2 and not reviewed:
         status = S.PARTIALLY_VERIFIED
         reasons.append("it rests on one secondary source or on search excerpts")

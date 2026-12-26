@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 
@@ -380,3 +381,28 @@ def test_claims_are_checked_with_short_searches_from_different_sources(make_serv
     topic = search_terms(request_.topic)
     assert searches[0].split()[: len(topic)] == topic
     assert all(len(s) < 120 for s in searches)
+
+
+def test_sources_found_while_checking_are_read_for_findings_too(make_service, request_, model, web):
+    """A paper found late may answer the question best, so it must be able to add a claim."""
+    late = "https://late.example.org/norland"
+    quote = "Independent counters recorded that 41% of Norland commuters cycled in 2023."
+    web.pages[late] = web.pages["https://stats.norland.gov/cycling"].replace(fakes.OFFICIAL_QUOTE, quote)
+    seen = []
+
+    def primary(prompt, call):
+        if call == 1:
+            web.hits = [("Independent counters", late, "Counters")]
+            return fakes.primary(prompt, call)
+        seen.append(prompt)
+        found = re.search(r"\[(S\d+)\] title='Norland Commuting", prompt)
+        return {"claims": [{"text": "41% cycled", "evidence": [{"source_id": found.group(1), "quote": quote}]}]}
+
+    model.replies["Primary Research Agent"] = primary
+    service = make_service()
+    result = service.repository.load_result(service.run_now(request_))
+    assert len(seen) == 1
+    # Only the new source is read again, and its claim is checked with the others.
+    assert quote in seen[0] and fakes.BLOG_QUOTE not in seen[0]
+    claim = next(c for c in result.claims if c.text == "41% cycled")
+    assert claim.id in model.prompt_of("Fact Checking Agent")

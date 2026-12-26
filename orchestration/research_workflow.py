@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -41,6 +41,7 @@ from reports.renderer import render_markdown
 from tools.citation_manager import SourceRegistry, remove_unknown_citations
 from tools.collector import Collector, evidence_pack
 from tools.numbers import values_in
+from tools.passages import passages_for_claims
 from tools.source_evaluator import search_terms
 
 log = logging.getLogger("tueswarm.workflow")
@@ -238,10 +239,9 @@ class ResearchWorkflow:
         self.state.claims(self.result.claims, len(self.checked))
         self._save()
 
-    def _pack(self, sources: list[Source]) -> str:
-        return "Sources:\n" + evidence_pack(
-            sources, f"{self.request.topic} {self.request.question}", self.settings.source_excerpt_chars
-        )
+    def _pack(self, sources: list[Source], passages: Sequence[tuple[str, str]] = ()) -> str:
+        question = f"{self.request.topic} {self.request.question}"
+        return "Sources:\n" + evidence_pack(sources, question, self.settings.source_excerpt_chars, passages)
 
     def _merge(self, drafts, agent: str) -> None:
         _, rejected, left_out = researcher.merge_claims(
@@ -300,8 +300,18 @@ class ResearchWorkflow:
                 for c in self._one_per_source(claims)[: self.profile.verification_queries]
             ]
             self._collect(queries, self._limit(0.85), verification=True)
+            self._read_late_sources()
         self._check_claims(self.result.claims, with_critic=True)
         self._finish("verify")
+
+    def _read_late_sources(self) -> None:
+        """What was found while looking for confirmation may answer the question better than the rest."""
+        late = [s for s in self.registry.all() if s.for_verification and s.content]
+        if not late or self._done("late"):
+            return
+        self._run_research_agents(["primary"], [Subtask(agent="primary", question=self.request.question)], late)
+        self._finish("late")
+        self.state.stage(Stage.VERIFYING)
 
     def _check_query(self, claim: Claim) -> str:
         """The topic, then the claim's own words: a whole sentence finds nothing in most databases."""
@@ -328,8 +338,10 @@ class ResearchWorkflow:
             specs.append(critical_analyst.SPEC)
         if not specs:
             return
+        sources = self.registry.all()
+        passages = passages_for_claims(claims, sources, 2 * self.settings.source_excerpt_chars)
         task = f"Question: {self.request.question}\n\n{fact_checker.claims_task(claims)}\n\n" + self._pack(
-            self.registry.all()
+            sources, passages
         )
         outputs = self.manager.run_concurrent(specs, task)
         fact_checker.adjudicate_all(claims, outputs.get(fact_checker.SPEC.key), self.registry)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from agents.base import AgentSpec
-from models.claim import HIGH_STAKES, Claim, ClaimCategory
+from models.claim import HIGH_STAKES, Claim, ClaimCategory, Evidence
 from models.research import ClaimDraft, PrimaryFindings
 from tools.citation_manager import SourceRegistry
 
@@ -17,8 +17,9 @@ SPEC = AgentSpec(
 Work on the subtasks marked [primary]. State each finding as a single checkable claim with exact
 supporting quotes, preferring original and official sources. Cover every source that bears on the
 question: give at least one claim from each, above all from sources that point the other way or
-limit the answer. When several sources agree on a finding, state it once and quote each of
-them. Leave out facts that do not help answer the question, such as how a
+limit the answer. Start with the findings that answer the question itself and that more than one
+source shows, in words that fit all of them, and quote each of them. A result that only one paper
+reports about its own method matters less. Leave out facts that do not help answer the question, such as how a
 tool or method works. A study that found no effect is a finding. Under "unanswered", list what the
 sources leave open. Summarise the useful sources briefly, and mark a source outdated if
 newer information in the pack replaces it.
@@ -64,6 +65,20 @@ def same_claim(a: str, b: str) -> bool:
     return bool(_wording(a)) and _wording(a) == _wording(b)
 
 
+def shortened_claim(a: Claim, text: str, evidence: list[Evidence]) -> bool | None:
+    """Whether two claims rest on the same quotes and one only adds detail to the end of the other.
+
+    None if not; else True if ``text`` is the longer one. The longer is kept, because dropping "in
+    mice" would claim more than the source says.
+    """
+    quotes = {(e.source_id, e.quote) for e in evidence}
+    if not quotes or quotes != {(e.source_id, e.quote) for e in a.evidence}:
+        return None
+    old, new = _wording(a.text), _wording(text)
+    shorter = min(len(old), len(new))
+    return len(new) > len(old) if shorter and old[:shorter] == new[:shorter] else None
+
+
 _RANK = {"high": 0, "medium": 1, "low": 2}
 
 
@@ -88,6 +103,12 @@ def merge_claims(
         if match:
             seen = {(e.source_id, e.quote) for e in match.evidence}
             match.evidence += [e for e in evidence if (e.source_id, e.quote) not in seen]
+            continue
+        same = next(((c, longer) for c in existing if (longer := shortened_claim(c, text, evidence)) is not None), None)
+        if same:
+            claim, longer = same
+            if longer and not claim.checked:
+                claim.text = text
             continue
         if len(existing) >= limit:
             left_out += 1

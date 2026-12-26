@@ -606,3 +606,26 @@ def test_web_search_stops_when_its_limit_is_reached(make_http, make_settings, ke
         collector.collect([Subtask(agent="primary", question="q", search_queries=[query])], 1, 3)
     assert len(asked) == len(warnings) == 1
     assert "limit was reached" in warnings[0] and ("free key" in warnings[0]) == (not key)
+
+
+def test_a_result_missing_the_heart_of_the_topic_ranks_low(make_http, make_settings):
+    http = make_http(lambda r: httpx.Response(404))
+    collector = Collector(
+        SourceRegistry(5),
+        None,
+        AcademicSearch([]),
+        WebpageExtractor(http),
+        "How far can large language models be compressed before accuracy drops?",
+        [],
+        topic="Large language model quantization",
+    )
+
+    def score(title: str, abstract: str) -> int:
+        return collector._relevance(Source(url="https://x.example", title=title, content=abstract))
+
+    off = score(
+        "Multimodal large language model enables protein function prediction",
+        "Large language models can be compressed far before accuracy drops. We predict protein function.",
+    )
+    on = score("Post-training methods for smaller models", "Quantization of large language models at 3 bits.")
+    assert off <= 3 < on
